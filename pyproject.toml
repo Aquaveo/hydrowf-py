@@ -1,0 +1,28 @@
+[project]
+name = "hydrowf-py"
+version = "0.1.0"
+description = "hydrowf Python SDK: submit jobs, manage data sources and publish tools and pipelines"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = [
+  # the models only: no argo or auth extra. A direct reference, so pip installs it from git too (core
+  # isn't on PyPI); shortcut: PyPI refuses direct references, publish core there before hydrowf-py
+  "hydrowf-core @ git+https://github.com/Aquaveo/hydrowf-core@d481307f4121db5196bcff6c0c1d2ba07ba97929",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "flake8>=7"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hydrowf"]       # the distribution is hydrowf-py; the import is hydrowf
+
+[tool.hatch.metadata]
+allow-direct-references = true      # the hydrowf-core git dependency
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
