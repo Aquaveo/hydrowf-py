@@ -8,7 +8,8 @@ It uses the [hydrowf-core](https://github.com/Aquaveo/hydrowf-core) models (`Too
 `DataSource`, `Pipeline`), so a pipeline will be checked before it is sent. It needs none of core's extras:
 the runner (Argo, HPC) is the server's.
 
-Status: a skeleton. Coming next: the HTTP clients, profiles (which OGC API instance and runner), login
+Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryClient`; errors in
+`hydrowf.service`). Coming next: profiles (which OGC API instance and runner), login
 (device code, token, client credentials), jobs, data and registry helpers.
 
 ## Develop
