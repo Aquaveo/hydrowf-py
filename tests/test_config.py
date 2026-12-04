@@ -41,6 +41,13 @@ def test_argument_beats_environment_beats_profile_field_by_field(tmp_path):
     assert got == Instance("https://env.example/ogc", "https://file.example/registry", "argo")
 
 
+def test_the_login_settings(tmp_path):
+    path = write(tmp_path, '[profiles.default]\nogc_url = "https://x/ogc"\n'
+                           'issuer = "https://kc/realms/hydrowf/"\n')
+    got = instance(path=path, env={"HYDROWF_CLIENT_ID": "hydrowf-py"})
+    assert (got.issuer, got.client_id) == ("https://kc/realms/hydrowf", "hydrowf-py")
+
+
 def test_no_file_needs_no_profile_when_the_values_are_given(tmp_path):
     got = instance(path=tmp_path / "missing.toml", env={"HYDROWF_OGC_URL": "http://localhost:8010/ogc"})
     assert got == Instance("http://localhost:8010/ogc", None, "argo")
@@ -57,6 +64,7 @@ def test_the_config_file_location(tmp_path):
     ({"ogc_url": "ftp://x/ogc"}, "ogc_url 'ftp://x/ogc' is not an http(s) URL"),
     ({"ogc_url": "https://x/ogc", "registry_url": "x/registry"}, "registry_url 'x/registry' is not an http(s) URL"),
     ({"ogc_url": "https://x/ogc", "runner": "slurm"}, "runner 'slurm' is not one of argo, hpc"),
+    ({"ogc_url": "https://x/ogc", "issuer": "kc/realms/x"}, "issuer 'kc/realms/x' is not an http(s) URL"),
 ])
 def test_missing_or_wrong_values(tmp_path, kwargs, message):
     with pytest.raises(ConfigError, match=message.replace("(", r"\(").replace(")", r"\)")):
@@ -71,7 +79,8 @@ def test_a_named_profile_must_exist(tmp_path):
 
 
 @pytest.mark.parametrize("text, message", [
-    ('[profiles.default]\nogc_url = "https://x"\norg_url = "y"\n', "unknown keys org_url"),
+    ('[profiles.default]\nogc_url = "https://x"\norg_url = "y"\n',
+     "unknown keys org_url .known: ogc_url, registry_url, runner, issuer, client_id."),
     ('[profiles.default]\nogc_url = 3\n', "ogc_url must be text"),
     ('[profiles.default\n', "can't be read"),
     ('profiles = "default"\n', "profiles is not a table"),
