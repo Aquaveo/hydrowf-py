@@ -139,6 +139,7 @@ def test_execute_starts_an_async_job_with_the_inputs(client, ogc):
     request = ogc.requests[-1]
     assert status_info["status"] == "accepted" and status_info["jobID"] in ogc.jobs
     assert request["headers"]["Prefer"] == "respond-async"
+    assert request["headers"]["Content-Type"] == "application/json"
     assert request["body"] == {"inputs": {"cng": CNG}}
 
 

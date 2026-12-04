@@ -4,7 +4,7 @@ request (service.ServiceClient's `token`).
 - Token: a token you already have (a string), or a callable that gives one (a JupyterHub's, a portal's).
 - ClientCredentials: a service account's (CI, a service): its client id and a secret read from the environment.
 
-No token or secret is ever in a message, a repr or an exception's context (frame locals: see service.py).
+No token or secret is ever in a message, a repr or an exception's context, and no frame an error keeps shows it.
 Failures are service.py's errors: Unauthorized (log in again, or fix the credentials), Unavailable (the
 issuer can't be reached; ask again later).
 """
@@ -74,16 +74,15 @@ class ClientCredentials:
             return self._token
 
     def _fetch(self) -> tuple[str, float]:
-        secret = self.env.get(self.secret_env)
-        if not secret:
+        if not self.env.get(self.secret_env):              # checked, not kept: no local holds the secret
             raise Unauthorized(f"no client secret: set {self.secret_env} for client {self.client_id}")
-        body = self._post(self._token_endpoint(), {"grant_type": "client_credentials", "client_id": self.client_id,
-                                                   "client_secret": secret})
-        token, lifetime = body.get("access_token"), body.get("expires_in", 60)
+        answer = self._token_request()
+        token, lifetime = answer.pop("access_token", None), answer.get("expires_in", 60)
+        del answer
         if not isinstance(token, str) or not token:
             raise ServiceError(f"{self.issuer} answered without an access token")
-        if isinstance(lifetime, bool) or not isinstance(lifetime, (int, float)) or not math.isfinite(lifetime) \
-                or lifetime <= 0:            # NaN or Infinity would keep the token forever
+        if not usable_lifetime(lifetime):
+            del token                                       # this error's frames mustn't keep it
             raise ServiceError(f"{self.issuer} answered with a token that has no usable lifetime")
         return token, float(lifetime)
 
@@ -103,9 +102,11 @@ class ClientCredentials:
     def _get(self, url: str) -> dict:
         return self._json(lambda: self.session.get(url, timeout=self.timeout, allow_redirects=False), False)
 
-    def _post(self, url: str, form: dict) -> dict:
-        return self._json(lambda: self.session.post(url, data=form, timeout=self.timeout, allow_redirects=False),
-                          True)
+    def _token_request(self) -> dict:
+        url = self._token_endpoint()
+        return self._json(lambda: self.session.post(url, timeout=self.timeout, allow_redirects=False, data={
+            "grant_type": "client_credentials", "client_id": self.client_id,
+            "client_secret": self.env.get(self.secret_env, "")}), True)     # read in the call: no local keeps it
 
     def _json(self, send: Callable[[], requests.Response], credentials: bool) -> dict:
         """The issuer's JSON answer. Asking for a token changes nothing, so any failure to answer is Unavailable."""
@@ -130,3 +131,9 @@ class ClientCredentials:
         if status != 200 or not isinstance(body, dict):
             raise ServiceError(f"{self.issuer} answered {status} with something this client doesn't understand")
         return body
+
+
+def usable_lifetime(lifetime) -> bool:
+    """A finite positive number of seconds: NaN or Infinity would keep a token forever."""
+    return not isinstance(lifetime, bool) and isinstance(lifetime, (int, float)) and math.isfinite(lifetime) \
+        and lifetime > 0

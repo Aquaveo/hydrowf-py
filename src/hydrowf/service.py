@@ -10,12 +10,16 @@ Every failure is a ServiceError, and its class says what the caller should do:
 - OutcomeUnknown: a POST or DELETE may or may not have done its work (started a job, published an entry,
   dismissed a job); check first.
 - ServiceError itself: an answer this client doesn't understand.
-No message ever holds the token. A traceback's frame locals do (requests' own frames hold the header):
-an app that reports locals (a debug page, an error tracker) hides them itself.
+No message ever holds the token, and no frame an error keeps shows it (what a debug page or an error tracker
+renders: each local's repr): no local holds it when an error is raised here, and errors are raised outside
+`except`, so requests' frames, which hold the header, aren't chained to them. A token callable you pass in
+mustn't show the token in its own repr. Errors this module doesn't raise (a passed-in session's own, an
+interrupt) pass through as they are.
 
 One client per thread: it keeps a requests.Session, which isn't meant to be shared across threads.
 Redirects are never followed: a 3xx is an answer this client doesn't understand.
 """
+import json
 from typing import Callable
 from urllib.parse import quote
 
@@ -78,16 +82,28 @@ class ServiceClient:
                  redirect: bool = False, **kwargs) -> dict | list | str:
         """The answer's JSON; with `redirect`, the http(s) address a 302 or 307 sends the caller to (a presigned
         download), which is never followed here."""
-        headers = {"Authorization": f"Bearer {usable(self.token())}", "Accept": "application/json",
-                   **(headers or {})}
+        if "json" in kwargs:      # encoded before the token is read: a body that can't be has no token in its frames
+            try:
+                kwargs["data"] = json.dumps(kwargs.pop("json"), allow_nan=False).encode()
+            except (TypeError, ValueError) as err:
+                raise Refused(400, f"the request can't be sent as JSON: {err}") from None
+            headers = {"Content-Type": "application/json", **(headers or {})}
+        authorization = f"Bearer {usable(self.token())}"   # read before the try: the token's own errors are its own
+        failed = None
         try:
-            response = self.session.request(method, self.base_url + path, params={**self.params, **(params or {})},
-                                            headers=headers, timeout=self.timeout, allow_redirects=False, **kwargs)
-        except requests.RequestException as err:
-            if method in CHANGES and not never_sent(err):
-                raise OutcomeUnknown(f"{self.name} didn't answer in time: it may have done it anyway; check first") \
-                    from None
-            raise Unavailable(f"{self.name} can't be reached ({type(err).__name__})") from None
+            response = self.session.request(
+                method, self.base_url + path, params={**self.params, **(params or {})},
+                headers={"Authorization": authorization, "Accept": "application/json", **(headers or {})},
+                timeout=self.timeout, allow_redirects=False, **kwargs)
+        except requests.RequestException as err:      # its request holds the token: kept only by name
+            failed = (type(err).__name__, never_sent(err))
+        finally:
+            del authorization                         # no error raised below finds it in this frame
+        if failed:          # raised outside the except: no __context__, so requests' frames are let go
+            name, unsent = failed
+            if method in CHANGES and not unsent:
+                raise OutcomeUnknown(f"{self.name} didn't answer in time: it may have done it anyway; check first")
+            raise Unavailable(f"{self.name} can't be reached ({name})")
         status = response.status_code
         if status == 401:
             raise Unauthorized("your login has expired: log in again")
@@ -132,6 +148,7 @@ def usable(token: str) -> str:
     whole header in its message, and a non-ASCII one fails to encode (latin-1) outside requests' errors."""
     if not isinstance(token, str) or not token or not token.isascii() or not token.isprintable() \
             or any(c.isspace() for c in token):
+        del token                                     # the error's frames mustn't show it
         raise Unauthorized("your login token can't be used: log in again")
     return token
 
