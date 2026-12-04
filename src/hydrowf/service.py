@@ -10,7 +10,8 @@ Every failure is a ServiceError, and its class says what the caller should do:
 - OutcomeUnknown: a POST or DELETE may or may not have done its work (started a job, published an entry,
   dismissed a job); check first.
 - ServiceError itself: an answer this client doesn't understand.
-No message ever holds the token.
+No message ever holds the token. A traceback's frame locals do (requests' own frames hold the header):
+an app that reports locals (a debug page, an error tracker) hides them itself.
 
 One client per thread: it keeps a requests.Session, which isn't meant to be shared across threads.
 Redirects are never followed: a 3xx is an answer this client doesn't understand.
@@ -20,13 +21,6 @@ from urllib.parse import quote
 
 import requests
 from urllib3.exceptions import MaxRetryError, NewConnectionError, SSLError as TLSError
-
-try:  # Django's error reports leave these locals out of THESE frames only (requests' own frames still hold the
-    # header): defence in depth, not a reason to run a portal with DEBUG=True where real tokens flow
-    from django.views.decorators.debug import sensitive_variables
-except ImportError:                           # outside a portal (a notebook, the tests): nothing to hide from
-    def sensitive_variables(*names):
-        return lambda function: function
 
 CHANGES = ("POST", "DELETE")                  # requests that may have done their work when the answer is lost
 
@@ -80,7 +74,6 @@ class ServiceClient:
         if self.own_session:
             self.session.close()
 
-    @sensitive_variables("headers")
     def _request(self, method: str, path: str, headers: dict | None = None, params: dict | None = None,
                  redirect: bool = False, **kwargs) -> dict | list | str:
         """The answer's JSON; with `redirect`, the http(s) address a 302 or 307 sends the caller to (a presigned

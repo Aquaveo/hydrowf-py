@@ -4,8 +4,9 @@ request (service.ServiceClient's `token`).
 - Token: a token you already have (a string), or a callable that gives one (a JupyterHub's, a portal's).
 - ClientCredentials: a service account's (CI, a service): its client id and a secret read from the environment.
 
-No token or secret is ever in a message or a repr. Failures are service.py's errors: Unauthorized (log in
-again, or fix the credentials), Unavailable (the issuer can't be reached; ask again later).
+No token or secret is ever in a message, a repr or an exception's context (frame locals: see service.py).
+Failures are service.py's errors: Unauthorized (log in again, or fix the credentials), Unavailable (the
+issuer can't be reached; ask again later).
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from collections.abc import Callable
 
 import requests
 
-from .service import ServiceError, Unauthorized, Unavailable, sensitive_variables
+from .service import ServiceError, Unauthorized, Unavailable
 
 Auth = Callable[[], str]
 MARGIN = 30                      # seconds: a token this close to expiring is renewed first
@@ -72,7 +73,6 @@ class ClientCredentials:
                 self._until = self.clock() + lifetime
             return self._token
 
-    @sensitive_variables("secret")
     def _fetch(self) -> tuple[str, float]:
         secret = self.env.get(self.secret_env)
         if not secret:
@@ -103,12 +103,10 @@ class ClientCredentials:
     def _get(self, url: str) -> dict:
         return self._json(lambda: self.session.get(url, timeout=self.timeout, allow_redirects=False), False)
 
-    @sensitive_variables("form")
     def _post(self, url: str, form: dict) -> dict:
         return self._json(lambda: self.session.post(url, data=form, timeout=self.timeout, allow_redirects=False),
                           True)
 
-    @sensitive_variables("send")
     def _json(self, send: Callable[[], requests.Response], credentials: bool) -> dict:
         """The issuer's JSON answer. Asking for a token changes nothing, so any failure to answer is Unavailable."""
         failed = None
