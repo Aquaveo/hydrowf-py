@@ -9,8 +9,23 @@ It uses the [hydrowf-core](https://github.com/Aquaveo/hydrowf-core) models (`Too
 the runner (Argo, HPC) is the server's.
 
 Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryClient`; errors in
-`hydrowf.service`). Coming next: profiles (which OGC API instance and runner), login
-(device code, token, client credentials), jobs, data and registry helpers.
+`hydrowf.service`); profiles (`hydrowf.config`). Coming next: login (device code, token, client
+credentials), jobs, data and registry helpers.
+
+## Which instance
+
+`hydrowf.config.instance()` works out the OGC API URL, the registry URL and the runner, each from the
+argument, then the environment (`HYDROWF_OGC_URL`, `HYDROWF_REGISTRY_URL`, `HYDROWF_RUNNER`), then a profile
+in `~/.config/hydrowf/config.toml`:
+
+```toml
+[profiles.default]
+ogc_url = "https://example.org/ogc"
+registry_url = "https://example.org/registry"
+runner = "argo"            # argo or hpc: an OGC API instance runs one, so two runners are two profiles
+```
+
+`instance("hpc")` or `HYDROWF_PROFILE=hpc` picks another profile; `HYDROWF_CONFIG` names another file.
 
 ## Develop
 
