@@ -9,8 +9,8 @@ It uses the [hydrowf-core](https://github.com/Aquaveo/hydrowf-core) models (`Too
 the runner (Argo, HPC) is the server's.
 
 Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryClient`; errors in
-`hydrowf.service`); profiles (`hydrowf.config`). Coming next: login (device code, token, client
-credentials), jobs, data and registry helpers.
+`hydrowf.service`); profiles (`hydrowf.config`); a token or client credentials (`hydrowf.auth`). Coming
+next: device login, jobs, data and registry helpers.
 
 ## Which instance
 
@@ -23,9 +23,27 @@ in `~/.config/hydrowf/config.toml`:
 ogc_url = "https://example.org/ogc"
 registry_url = "https://example.org/registry"
 runner = "argo"            # argo or hpc: an OGC API instance runs one, so two runners are two profiles
+issuer = "https://example.org/realms/hydrowf"     # where its users log in
+client_id = "hydrowf-py"
 ```
 
 `instance("hpc")` or `HYDROWF_PROFILE=hpc` picks another profile; `HYDROWF_CONFIG` names another file.
+
+## Login
+
+An auth is any callable that returns a bearer token; the clients ask it before every request.
+
+```python
+from hydrowf.auth import ClientCredentials, Token
+from hydrowf.config import instance
+from hydrowf.ogc import OgcClient
+
+site = instance()
+auth = ClientCredentials(site.issuer, site.client_id)    # the secret from HYDROWF_CLIENT_SECRET
+# or Token("eyJ...") / Token(get_token): a token you already have
+with OgcClient(site.ogc_url, auth) as ogc:
+    print(ogc.jobs())
+```
 
 ## Develop
 
