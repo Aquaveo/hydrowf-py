@@ -11,7 +11,11 @@ def serving(handle):
     class Handler(BaseHTTPRequestHandler):
         def _answer(self):
             length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length)) if length else None
+            raw = self.rfile.read(length) if length else b""
+            try:
+                body = json.loads(raw) if raw else None
+            except ValueError:                      # a form (an OAuth token request): its text
+                body = raw.decode()
             status, answer, *kind = handle(self.command, self.path, dict(self.headers), body)
             data = answer.encode() if kind else json.dumps(answer).encode()
             self.send_response(status)
