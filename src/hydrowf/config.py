@@ -37,7 +37,7 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class Instance:
     ogc_url: str
-    registry_url: str | None = None          # only publishing tools and pipelines needs it
+    registry_url: str | None = None          # publishing, and running pipelines (their tools' runs_on)
     runner: str = "argo"
     issuer: str | None = None                # the OIDC issuer its tokens come from
     client_id: str | None = None             # the client to log in as
