@@ -10,7 +10,8 @@ the runner (Argo, HPC) is the server's.
 
 Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryClient`; errors in
 `hydrowf.service`); profiles (`hydrowf.config`); login: a person's device login, a refresh token, client
-credentials or a token you have (`hydrowf.auth`). Coming next: jobs, data and registry helpers.
+credentials or a token you have (`hydrowf.auth`); running pipelines (`hydrowf.runner`). Coming next: data
+and registry helpers.
 
 ## Which instance
 
@@ -65,6 +66,31 @@ with OgcClient(site.ogc_url, auth) as ogc:
   `RefreshToken(...).revoke()` or Keycloak's account console (Applications) ends it sooner.
 - `ClientCredentials(site.issuer, site.client_id)`: a service account, its secret in `HYDROWF_CLIENT_SECRET`.
 - `Token("eyJ...")` or `Token(get_token)`: a token you already have.
+
+## Run a pipeline
+
+```python
+from hydrowf.auth import DeviceLogin
+from hydrowf.config import instance
+from hydrowf.runner import OgcRunner
+
+site = instance()
+with OgcRunner.from_instance(site, DeviceLogin(site.issuer, site.client_id)) as runner:
+    job = runner.submit("hydrowf/ngiab-simulation", {"gage": "01646500"}, keep=["run/output"])
+    final = runner.wait(job)                 # {"status": "successful" | "failed", ...}
+    if final["status"] == "successful":
+        print(runner.results(job))
+```
+
+- `submit` runs the version `/ogc` runs for the pipeline unless you pass `version=`, and runs exactly the
+  version it checked. It needs the profile's `registry_url`: before anything starts, it reads each step's tool there
+  and raises `UnsupportedRunner` (naming the step) if a tool's `runs_on` doesn't list this instance's
+  runner. Run that pipeline through a profile whose instance runs it.
+- `wait` asks every `poll` seconds (10). It raises `Paused` when the job stops at your storage quota:
+  free space, then `runner.resume(job)` and wait again. With `timeout=` it raises `TimeoutError`; the job
+  carries on. A job cancelled meanwhile raises `Refused` (404).
+- `status`, `steps`, `results` read the job; `cancel` stops it **and deletes it, outputs included**.
+- `hydrowf.runner.Runner` is the protocol: code written against it doesn't care which runner it gets.
 
 ## Develop
 
