@@ -6,6 +6,7 @@ request (service.ServiceClient's `token`).
   any browser, on any device, and the SDK gets their token (RFC 8628). The login is kept on disk (only this
   user can read it), so the next kernel or script needn't log in again; logout() ends it.
 - RefreshToken: a script's or CI's, nobody watching: a person's offline token, read from the environment.
+  offline_token() gets one (a device login that asks for offline access), into a file only you can read.
 - ClientCredentials: a service account's (CI, a service): its client id and a secret read from the environment.
 
 No token or secret is ever in a message, a repr or an exception's context, and no frame an error keeps shows it.
@@ -73,6 +74,7 @@ class _Issuer:
         self._token: str | None = None
         self._until = 0.0
         self._lock = threading.Lock()
+        self.granted: frozenset[str] = frozenset()         # the scopes the last token answer granted
 
     def close(self) -> None:
         if self.own_session:
@@ -95,6 +97,8 @@ class _Issuer:
     def _access(self, answer: dict) -> tuple[str, float]:
         """The access token and its lifetime from a token answer, which is emptied: no frame keeps the rest."""
         token, lifetime = answer.pop("access_token", None), answer.get("expires_in", 60)
+        scope = answer.get("scope")
+        self.granted = frozenset(scope.split()) if isinstance(scope, str) else frozenset()
         answer.clear()
         if not isinstance(token, str) or not token:
             raise ServiceError(f"{self.issuer} answered without an access token")
@@ -116,6 +120,14 @@ class _Issuer:
             "refresh_token": self._refresh_token()}), f"{self.issuer} refused the refresh token")
         self._keep(answer.pop("refresh_token", None))
         return self._access(answer)
+
+    def _revoke(self) -> None:
+        """The refresh token ended at the issuer (RFC 7009): it, and the access tokens it gives, stop working."""
+        url = self._endpoint("revocation_endpoint")
+        status, _ = self._answer(lambda: self.session.post(url, timeout=self.timeout, allow_redirects=False, data={
+            "client_id": self.client_id, "token": self._refresh_token(), "token_type_hint": "refresh_token"}))
+        if status != 200:
+            raise ServiceError(f"{self.issuer} didn't end the login ({status})")
 
     def _endpoint(self, name: str) -> str:
         """An endpoint the issuer's discovery document names (token_endpoint, ...); discovered once."""
@@ -206,9 +218,20 @@ class RefreshToken(_Issuer):
         return self.env.get(self.token_env, "")
 
     def _fetch(self) -> tuple[str, float]:
+        self._require()
+        return self._refreshed()
+
+    def revoke(self) -> None:
+        """Ends the offline token in `token_env` at the issuer: it, and every access token it gives from now on,
+        stop working. (Delete it from wherever it was kept, too: a CI secret, a file.)"""
+        with self._lock:
+            self._require()
+            self._token, self._until = None, 0.0
+            self._revoke()
+
+    def _require(self) -> None:
         if not self._refresh_token():                       # checked, not kept
             raise Unauthorized(f"no refresh token: set {self.token_env} to an offline token for {self.client_id}")
-        return self._refreshed()
 
 
 class DeviceLogin(_Issuer):
@@ -287,13 +310,6 @@ class DeviceLogin(_Issuer):
                 self._refresh, self._token, self._until, self._unsaved = None, None, 0.0, False
                 self._forget()
 
-    def _revoke(self) -> None:
-        url = self._endpoint("revocation_endpoint")
-        status, _ = self._answer(lambda: self.session.post(url, timeout=self.timeout, allow_redirects=False, data={
-            "client_id": self.client_id, "token": self._refresh, "token_type_hint": "refresh_token"}))
-        if status != 200:
-            raise ServiceError(f"{self.issuer} didn't end the login ({status})")
-
     def _cached(self) -> str | None:
         """The refresh token kept on disk; None without one, or when the file mightn't be this user's alone."""
         if self.cache_file is None:
@@ -329,28 +345,15 @@ class DeviceLogin(_Issuer):
         """The refresh token on disk, replaced whole (a crash leaves the old file or the new, never half)."""
         if self.cache_file is None:
             return
-        folder, failed = self.cache_file.parent, None
+        failed = None
         try:
-            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            info = os.lstat(folder)
-            if not stat.S_ISDIR(info.st_mode) or (hasattr(os, "getuid") and info.st_uid != os.getuid()):
-                failed = "not your folder"
-            else:
-                if hasattr(os, "getuid") and info.st_mode & 0o077:
-                    os.chmod(folder, 0o700)                 # ours but open to others: closed
-                fd, tmp = tempfile.mkstemp(dir=folder, prefix=".login-")     # created 0600, never through a link
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as f:
-                        json.dump({"issuer": self.issuer, "client_id": self.client_id,
-                                   "refresh_token": self._refresh}, f)
-                    os.replace(tmp, self.cache_file)
-                finally:
-                    with contextlib.suppress(FileNotFoundError):
-                        os.unlink(tmp)
-        except OSError as err:                              # json.dump's frame holds the token: warned outside
-            failed = type(err).__name__
+            write_private(self.cache_file, json.dumps({"issuer": self.issuer, "client_id": self.client_id,
+                                                       "refresh_token": self._refresh}), own_folder=True)
+        except OSError as err:                              # write_private's frame holds the token: warned outside
+            failed = err.strerror or str(err)
         if failed:
-            warnings.warn(f"hydrowf: the login isn't kept in {folder} ({failed}): the next kernel logs in again")
+            warnings.warn(f"hydrowf: the login isn't kept in {self.cache_file.parent} ({failed}): "
+                          "the next kernel logs in again")
 
     def _forget(self) -> None:
         if self.cache_file is None:
@@ -429,6 +432,64 @@ class DeviceLogin(_Issuer):
             if code == "expired_token":
                 raise Unauthorized(f"the login code for {self.issuer} expired before the login was finished")
             raise Unauthorized(f"{self.issuer} refused the device login{shown_code(body)}")   # never waits forever
+
+
+def offline_token(issuer: str, client_id: str, path: str | os.PathLike, *,
+                  show: Callable[[str], object] = print, sleep: Callable[[float], object] = time.sleep,
+                  session: requests.Session | None = None, timeout: float = 30) -> Path:
+    """A person's offline token, for a script or CI that nobody watches (RefreshToken): a device login that asks
+    for offline access, whose token is written to `path` (created readable by this user only, replaced whole)
+    and never shown. Returns the path. Keep it like a password: whoever has it acts as you until it is revoked
+    (RefreshToken(...).revoke(), or Keycloak's account console) or ends (unused 30 days, or 90 days after this
+    login, in hydrowf's realms). Unauthorized when the issuer grants no offline access (the ordinary login it
+    gave instead is ended); ServiceError when it grants it but sends no token. Nothing is written then."""
+    path = Path(path).expanduser()
+    login = DeviceLogin(issuer, client_id, scope="offline_access", cache=False, show=show, sleep=sleep,
+                        session=session, timeout=timeout)
+    failed = None
+    try:
+        login()
+        if "offline_access" not in login.granted:
+            if login._refresh_token():
+                with contextlib.suppress(ServiceError):     # the ordinary login it got instead: ended
+                    login._revoke()
+            raise Unauthorized(f"{login.issuer} granted client {client_id} no offline access: the client must offer "
+                               "the offline_access scope, and the person allow it")
+        if not login._refresh_token():
+            raise ServiceError(f"{login.issuer} granted offline access but sent no refresh token")
+        try:
+            write_private(path, login._refresh_token() + "\n")
+        except OSError as err:                              # write_private's frame holds the token: raised outside
+            failed = err.strerror or str(err)
+    finally:
+        login._refresh = login._token = None                # nothing an error's frames reach keeps them
+        login.close()
+    if failed:
+        raise OSError(f"the offline token couldn't be written to {path}: {failed}")
+    return path
+
+
+def write_private(path: Path, text: str, *, own_folder: bool = False) -> None:
+    """`text` in `path`, readable by this user only: written to a temp file created 0600 beside it (never
+    through a link), then swapped in whole. `own_folder`: the folder must be this user's, and is closed to
+    others (0700) if it isn't (hydrowf's own folders; never a folder the caller named, like their home).
+    OSError when it can't be written."""
+    folder = path.parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if own_folder:
+        info = os.lstat(folder)
+        if not stat.S_ISDIR(info.st_mode) or (hasattr(os, "getuid") and info.st_uid != os.getuid()):
+            raise PermissionError("not your folder")
+        if hasattr(os, "getuid") and info.st_mode & 0o077:
+            os.chmod(folder, 0o700)                         # ours but open to others: closed
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=f".{path.name}-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
 
 
 def fingerprint(token: str) -> str:
