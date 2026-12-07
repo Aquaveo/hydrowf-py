@@ -10,8 +10,7 @@ the runner (Argo, HPC) is the server's.
 
 Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryClient`; errors in
 `hydrowf.service`); profiles (`hydrowf.config`); login: a person's device login, a refresh token, client
-credentials or a token you have (`hydrowf.auth`). Coming next: offline tokens, jobs, data and registry
-helpers.
+credentials or a token you have (`hydrowf.auth`). Coming next: jobs, data and registry helpers.
 
 ## Which instance
 
@@ -53,6 +52,17 @@ with OgcClient(site.ogc_url, auth) as ogc:
   it at Keycloak and deletes the file.
 - `RefreshToken(site.issuer, site.client_id)`: a script or CI, nobody watching. It exchanges the offline token
   in `HYDROWF_REFRESH_TOKEN`; refused or missing, it raises `Unauthorized` and never waits for a login.
+  Get one once, with a device login that asks for offline access:
+
+  ```python
+  from hydrowf.auth import offline_token
+  offline_token(site.issuer, site.client_id, "~/.config/hydrowf/offline-token")   # readable by you only
+  ```
+
+  Then give the script the file's content as `HYDROWF_REFRESH_TOKEN` (a CI secret, or
+  `export HYDROWF_REFRESH_TOKEN="$(cat ~/.config/hydrowf/offline-token)"`). It is never printed. Keep it like a
+  password: whoever has it acts as you. It ends unused for 30 days or 90 days after its login, and
+  `RefreshToken(...).revoke()` or Keycloak's account console (Applications) ends it sooner.
 - `ClientCredentials(site.issuer, site.client_id)`: a service account, its secret in `HYDROWF_CLIENT_SECRET`.
 - `Token("eyJ...")` or `Token(get_token)`: a token you already have.
 

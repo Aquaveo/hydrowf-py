@@ -12,7 +12,7 @@ from fake_http import serving
 from test_auth import ISSUER, SECRET, Answer, Clock, FakeIssuer
 from test_device_login import DEVICE_CODE, OFFLINE, REFRESH, DeviceIssuer, granted, login, pending
 
-from hydrowf.auth import ClientCredentials, RefreshToken
+from hydrowf.auth import ClientCredentials, RefreshToken, offline_token
 from hydrowf.ogc import OgcClient
 from hydrowf.service import Refused, ServiceError, Unauthorized, Unavailable
 
@@ -204,3 +204,35 @@ def test_a_kept_login_whose_refresh_fails_keeps_no_token(tmp_path, refresh):
     with pytest.raises(ServiceError) as caught:
         auth()
     assert leaks(caught.value, REFRESH) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() == 0, reason="needs POSIX modes, not root")
+def test_an_offline_token_it_cant_write_keeps_no_token(tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o500)
+    answer = Answer(200, {"access_token": ACCESS, "refresh_token": OFFLINE, "expires_in": 300,
+                          "scope": "offline_access"})
+    with pytest.raises(OSError) as caught:
+        offline_token("https://kc.example/realms/hydrowf", "hydrowf-py", locked / "t",
+                      session=DeviceIssuer(polls=[answer]), sleep=lambda s: None, show=lambda text: None)
+    assert caught.value.__context__ is None
+    assert leaks(caught.value, OFFLINE, ACCESS) == []
+
+
+@pytest.mark.parametrize("revoke", [Answer(503, {}), requests.ConnectionError("down")])
+def test_a_revocation_that_fails_keeps_no_offline_token(revoke):
+    auth = RefreshToken("https://kc.example/realms/hydrowf", "hydrowf-py", clock=Clock(),
+                        session=DeviceIssuer(revoke=revoke), env={"HYDROWF_REFRESH_TOKEN": OFFLINE})
+    with pytest.raises(ServiceError) as caught:
+        auth.revoke()
+    assert leaks(caught.value, OFFLINE) == []
+
+
+def test_no_offline_access_and_a_failed_revoke_chain_nothing(tmp_path):
+    answer = Answer(200, {"access_token": ACCESS, "refresh_token": OFFLINE, "expires_in": 300, "scope": "profile"})
+    with pytest.raises(Unauthorized) as caught:
+        offline_token("https://kc.example/realms/hydrowf", "hydrowf-py", tmp_path / "t",
+                      session=DeviceIssuer(polls=[answer], revoke=Answer(503, {})), sleep=lambda s: None,
+                      show=lambda text: None)
+    assert caught.value.__context__ is None
+    assert leaks(caught.value, OFFLINE, ACCESS) == []
