@@ -13,6 +13,9 @@ Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryCli
 credentials or a token you have (`hydrowf.auth`); running pipelines (`hydrowf.runner`); data sources
 (`hydrowf.data`); tools, datatypes and pipelines as hydrowf-core models (`hydrowf.registry`).
 
+[examples/quickstart.ipynb](examples/quickstart.ipynb) walks through it in a notebook: log in, find a pipeline,
+run it, then publish, upload and read your data.
+
 ## Which instance
 
 `hydrowf.config.instance()` works out the OGC API URL, the registry URL and the runner, each from the
@@ -121,6 +124,8 @@ with OgcClient(site.ogc_url, login) as ogc:
     without sending the files: `ogc.publish_upload(err.upload_id, entry)`.
   - The upload's keys last minutes. An upload that fails or outlasts them is left for `/ogc` to expire, and
     counts toward your usage until then.
+- A data source you just published can take up to a minute to be found (`Refused` 404): `/ogc` reads
+  the registry up to a minute old.
 - **`download`** follows a presigned link, so your token never goes to the bucket. The file is written
   whole or not at all. A `dest` ending in `/` is a folder, made if missing.
 - **`storage_options`** gives read-only keys for one data source. They are secrets and they last minutes:
@@ -155,3 +160,8 @@ with RegistryClient(site.registry_url, login) as registry:
 uv run --locked pytest -v
 uv run --locked flake8 --max-line-length 120 src tests
 ```
+
+`tests/test_e2e_quota_pause.py` runs the storage quota pause end to end against a live instance (hydrowf-deploy's
+local kind setup): upload, run, pause, resume, publish and download, as two service accounts. It is skipped
+unless `HYDROWF_E2E=1`; its docstring lists the variables and the `/ogc` quota it needs. It takes about 10
+minutes.
