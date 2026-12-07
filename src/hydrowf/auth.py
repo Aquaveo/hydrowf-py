@@ -3,7 +3,8 @@ request (service.ServiceClient's `token`).
 
 - Token: a token you already have (a string), or a callable that gives one (a JupyterHub's, a portal's).
 - DeviceLogin: a person's login, in a notebook or a terminal: it shows a URL and a code, the person logs in in
-  any browser, on any device, and the SDK gets their token (RFC 8628).
+  any browser, on any device, and the SDK gets their token (RFC 8628). The login is kept on disk (only this
+  user can read it), so the next kernel or script needn't log in again; logout() ends it.
 - RefreshToken: a script's or CI's, nobody watching: a person's offline token, read from the environment.
 - ClientCredentials: a service account's (CI, a service): its client id and a secret read from the environment.
 
@@ -13,13 +14,21 @@ issuer can't be reached; ask again later).
 """
 from __future__ import annotations
 
+import contextlib
+import errno
+import hashlib
+import json
 import math
 import os
 import re
+import stat
+import tempfile
 import threading
 import time
 import typing
+import warnings
 from collections.abc import Callable
+from pathlib import Path
 
 import requests
 
@@ -74,10 +83,14 @@ class _Issuer:
             if self._token is None or self.clock() >= self._until - MARGIN:
                 self._token, lifetime = self._fetch()
                 self._until = self.clock() + lifetime
+                self._settled()
             return self._token
 
     def _fetch(self) -> tuple[str, float]:
         raise NotImplementedError
+
+    def _settled(self) -> None:
+        """After a new token is stored: what can fail without losing it (no frame then holds a token)."""
 
     def _access(self, answer: dict) -> tuple[str, float]:
         """The access token and its lifetime from a token answer, which is emptied: no frame keeps the rest."""
@@ -204,16 +217,28 @@ class DeviceLogin(_Issuer):
     in and checks the code, and it waits (`sleep`) until they have. Its refresh token then renews the access
     token, in memory; once the issuer refuses it (the login's session ended), the next token is a new login.
     For a script nobody watches, use RefreshToken: this one waits for a person. Other threads asking it for a
-    token wait for the login too, so `show` must not ask it for one."""
+    token wait for the login too, so `show` must not ask it for one.
+
+    `cache`: the refresh token is kept in a file only this user can read, in default_cache_dir() (True), in
+    another directory (a path), or nowhere (False). A file this user mightn't trust (a link, not a regular
+    file, another owner's, readable by others) is ignored with a warning, and so, silently, is one that
+    isn't JSON or names another issuer or client: the person logs in again. Several kernels may share one:
+    a login refused in one doesn't delete a newer one another kept. (On Windows the file is protected only
+    by the profile folder's permissions: owners and modes aren't checked there.)"""
 
     def __init__(self, issuer: str, client_id: str, *, scope: str | None = None,
+                 cache: bool | str | os.PathLike = True,
                  show: Callable[[str], object] = print, sleep: Callable[[float], object] = time.sleep,
                  session: requests.Session | None = None, timeout: float = 30,
                  clock: Callable[[], float] = time.monotonic):
         super().__init__(issuer, client_id, session=session, timeout=timeout, env={}, clock=clock)
         self.scope, self.show, self.sleep = scope, show, sleep
         self._refresh: str | None = None
+        self._unsaved = False                               # a new refresh token, not yet on disk
         self._device_code: str | None = None               # only while a login is waited for
+        folder = default_cache_dir() if cache is True else Path(cache) if cache else None
+        name = hashlib.sha256(f"{self.issuer}\n{client_id}".encode()).hexdigest()[:32]
+        self.cache_file: Path | None = folder / f"{name}.json" if folder else None
 
     def __repr__(self) -> str:
         return f"DeviceLogin({self.issuer!r}, {self.client_id!r})"
@@ -222,16 +247,121 @@ class DeviceLogin(_Issuer):
         return self._refresh or ""
 
     def _keep(self, refresh: object) -> None:
-        if isinstance(refresh, str) and refresh:
-            self._refresh = refresh
+        if isinstance(refresh, str) and refresh and refresh != self._refresh:
+            self._refresh, self._unsaved = refresh, True    # saved once the token is stored (_settled)
+
+    def _settled(self) -> None:
+        if self._unsaved:
+            self._unsaved = False
+            self._save()
 
     def _fetch(self) -> tuple[str, float]:
-        if self._refresh:
+        if not self._refresh:
+            self._refresh = self._cached()
+        refused = set()                                     # fingerprints: no frame holds a refused token
+        while self._refresh and fingerprint(self._refresh) not in refused:
+            refused.add(fingerprint(self._refresh))
             try:
                 return self._refreshed()
-            except Unauthorized:
-                self._refresh = None                        # the login's session ended: log in again
+            except Unauthorized:                            # its session ended; another kernel may have
+                self._refresh = None                        # kept a newer login since
+                self._refresh = self._cached()
+        if self._refresh:                                   # the file still holds a refused one
+            self._refresh = None
+            self._forget()
         return self._login()                                # outside the except: no refusal as its context
+
+    def logout(self) -> None:
+        """Ends this login: revoked at the issuer (RFC 7009), then forgotten here and on disk. It is forgotten
+        even when the issuer can't be reached; the error then says so, and the session lives on there until
+        it ends by itself (and so does a newer login another kernel kept, which is then not revoked either)."""
+        with self._lock:
+            try:
+                revoked = fingerprint(self._refresh) if self._refresh else None
+                if revoked:
+                    self._revoke()
+                self._refresh = self._cached()              # another kernel's newer login, if any
+                if self._refresh and fingerprint(self._refresh) != revoked:
+                    self._revoke()
+            finally:
+                self._refresh, self._token, self._until, self._unsaved = None, None, 0.0, False
+                self._forget()
+
+    def _revoke(self) -> None:
+        url = self._endpoint("revocation_endpoint")
+        status, _ = self._answer(lambda: self.session.post(url, timeout=self.timeout, allow_redirects=False, data={
+            "client_id": self.client_id, "token": self._refresh, "token_type_hint": "refresh_token"}))
+        if status != 200:
+            raise ServiceError(f"{self.issuer} didn't end the login ({status})")
+
+    def _cached(self) -> str | None:
+        """The refresh token kept on disk; None without one, or when the file mightn't be this user's alone."""
+        if self.cache_file is None:
+            return None
+        untrusted = f"hydrowf: ignored {self.cache_file}: it isn't a file only you can read"
+        fd = link = None
+        try:                                                # NONBLOCK: a FIFO planted there can't hang us
+            fd = os.open(self.cache_file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        except OSError as err:
+            link = err.errno in (errno.ELOOP, errno.EMLINK)  # a link (O_NOFOLLOW; EMLINK: FreeBSD); else none yet
+        if fd is None:
+            if link:
+                warnings.warn(untrusted)                    # outside the except: nothing chained
+            return None
+        info = os.fstat(fd)                                 # before fdopen: a directory there would raise
+        # shortcut: on Windows (no getuid) owner and mode aren't checked; the profile folder's ACLs protect it
+        mine = not hasattr(os, "getuid") or (info.st_uid == os.getuid() and not info.st_mode & 0o077)
+        if not stat.S_ISREG(info.st_mode) or not mine:
+            os.close(fd)
+            warnings.warn(untrusted)
+            return None
+        with os.fdopen(fd, encoding="utf-8") as f:
+            try:
+                kept = json.load(f)
+            except ValueError:
+                return None
+        if not isinstance(kept, dict) or (kept.get("issuer"), kept.get("client_id")) != (self.issuer, self.client_id):
+            return None
+        refresh = kept.get("refresh_token")
+        return refresh if isinstance(refresh, str) and refresh else None
+
+    def _save(self) -> None:
+        """The refresh token on disk, replaced whole (a crash leaves the old file or the new, never half)."""
+        if self.cache_file is None:
+            return
+        folder, failed = self.cache_file.parent, None
+        try:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = os.lstat(folder)
+            if not stat.S_ISDIR(info.st_mode) or (hasattr(os, "getuid") and info.st_uid != os.getuid()):
+                failed = "not your folder"
+            else:
+                if hasattr(os, "getuid") and info.st_mode & 0o077:
+                    os.chmod(folder, 0o700)                 # ours but open to others: closed
+                fd, tmp = tempfile.mkstemp(dir=folder, prefix=".login-")     # created 0600, never through a link
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        json.dump({"issuer": self.issuer, "client_id": self.client_id,
+                                   "refresh_token": self._refresh}, f)
+                    os.replace(tmp, self.cache_file)
+                finally:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(tmp)
+        except OSError as err:                              # json.dump's frame holds the token: warned outside
+            failed = type(err).__name__
+        if failed:
+            warnings.warn(f"hydrowf: the login isn't kept in {folder} ({failed}): the next kernel logs in again")
+
+    def _forget(self) -> None:
+        if self.cache_file is None:
+            return
+        failed = None
+        try:
+            self.cache_file.unlink(missing_ok=True)
+        except OSError as err:
+            failed = type(err).__name__
+        if failed:
+            warnings.warn(f"hydrowf: couldn't delete {self.cache_file} ({failed})")
 
     def _login(self) -> tuple[str, float]:
         url = self._endpoint("device_authorization_endpoint")
@@ -299,6 +429,18 @@ class DeviceLogin(_Issuer):
             if code == "expired_token":
                 raise Unauthorized(f"the login code for {self.issuer} expired before the login was finished")
             raise Unauthorized(f"{self.issuer} refused the device login{shown_code(body)}")   # never waits forever
+
+
+def fingerprint(token: str) -> str:
+    """A token's sha256, to compare tokens without keeping them."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def default_cache_dir(env: typing.Mapping[str, str] = os.environ) -> Path:
+    """Where DeviceLogin keeps logins: $XDG_CACHE_HOME/hydrowf/logins, or ~/.cache/hydrowf/logins (an
+    XDG_CACHE_HOME that isn't an absolute path is ignored, as the XDG spec says)."""
+    base = env.get("XDG_CACHE_HOME", "")
+    return (Path(base) if os.path.isabs(base) else Path.home() / ".cache") / "hydrowf" / "logins"
 
 
 def shown_code(body: object) -> str:

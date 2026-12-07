@@ -9,6 +9,7 @@ from hydrowf.service import ServiceError, Unauthorized, Unavailable
 ISSUER = "https://kc.example/realms/hydrowf"
 TOKEN_URL = f"{ISSUER}/protocol/openid-connect/token"
 DEVICE_URL = f"{ISSUER}/protocol/openid-connect/auth/device"
+REVOKE_URL = f"{ISSUER}/protocol/openid-connect/revoke"
 DEVICE_CODE = "device-code-a-polling-secret"
 REFRESH = "refresh-token-of-the-login"
 OFFLINE = "offline-token-from-the-environment"
@@ -29,9 +30,10 @@ class DeviceIssuer:
     """A session that answers like Keycloak: discovery, the device endpoint (`start`), and the token endpoint,
     whose answers are queued per grant type (`polls` for the device code, `refreshes` for refresh tokens)."""
 
-    def __init__(self, polls=(), refreshes=(), start=None, discovery=None):
+    def __init__(self, polls=(), refreshes=(), start=None, discovery=None, revoke=None):
         self.discovery = discovery or {"issuer": ISSUER, "token_endpoint": TOKEN_URL,
-                                       "device_authorization_endpoint": DEVICE_URL}
+                                       "device_authorization_endpoint": DEVICE_URL, "revocation_endpoint": REVOKE_URL}
+        self.revoke = revoke or Answer(200, ValueError("RFC 7009: an empty body"))
         self.start = start or Answer(200, dict(START))
         self.polls, self.refreshes = list(polls), list(refreshes)
         self.posts = []
@@ -42,6 +44,10 @@ class DeviceIssuer:
 
     def post(self, url, data, **kwargs):
         self.posts.append((url, dict(data)))
+        if url == REVOKE_URL:
+            if isinstance(self.revoke, Exception):
+                raise self.revoke
+            return self.revoke
         if url == DEVICE_URL:
             return Answer(self.start.status_code, dict(self.start._body)) \
                 if isinstance(self.start._body, dict) else self.start
@@ -67,10 +73,11 @@ class Waiting:
         self.shown.append(text)
 
 
-def login(issuer):
+def login(issuer, cache=False):
     clock = Clock()
     waiting = Waiting(clock)
-    auth = DeviceLogin(ISSUER, "hydrowf-py", session=issuer, clock=clock, sleep=waiting.sleep, show=waiting.show)
+    auth = DeviceLogin(ISSUER, "hydrowf-py", session=issuer, clock=clock, sleep=waiting.sleep, show=waiting.show,
+                       cache=cache)
     return auth, clock, waiting
 
 

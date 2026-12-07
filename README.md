@@ -10,8 +10,8 @@ the runner (Argo, HPC) is the server's.
 
 Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryClient`; errors in
 `hydrowf.service`); profiles (`hydrowf.config`); login: a person's device login, a refresh token, client
-credentials or a token you have (`hydrowf.auth`). Coming next: a login that outlasts the kernel, offline tokens,
-jobs, data and registry helpers.
+credentials or a token you have (`hydrowf.auth`). Coming next: offline tokens, jobs, data and registry
+helpers.
 
 ## Which instance
 
@@ -48,6 +48,9 @@ with OgcClient(site.ogc_url, auth) as ogc:
 - `DeviceLogin`: a person, in a notebook or a terminal. Open the URL in any browser, on any device (your
   phone will do), and log in there: the SDK never sees your password. The login then renews itself until
   Keycloak ends its session (by default 30 minutes unused or 10 hours), and the next request asks again.
+  It is kept in `~/.cache/hydrowf/logins/` (`$XDG_CACHE_HOME`), in a file only you can read, so a new kernel
+  or script on this machine doesn't ask again; `cache=False` keeps it in memory only. `auth.logout()` ends
+  it at Keycloak and deletes the file.
 - `RefreshToken(site.issuer, site.client_id)`: a script or CI, nobody watching. It exchanges the offline token
   in `HYDROWF_REFRESH_TOKEN`; refused or missing, it raises `Unauthorized` and never waits for a login.
 - `ClientCredentials(site.issuer, site.client_id)`: a service account, its secret in `HYDROWF_CLIENT_SECRET`.
