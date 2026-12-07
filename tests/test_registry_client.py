@@ -1,14 +1,25 @@
 """The registry client against a fake hydrowf-registry over real HTTP, answering as its FastAPI app does:
 lists of entries, {"detail": <text>} refusals, and {"detail": [{"loc", "msg"}]} for an entry it won't take."""
+from urllib.parse import unquote
+
 import pytest
 from fake_http import serving
+from hydrowf_core.models.entries import DataType, Pipeline
+from pydantic import ValidationError
 
 from hydrowf.registry import RegistryClient
 from hydrowf.service import OutcomeUnknown, Refused, ServiceError, Unauthorized
 
 TOKEN = "token-1"
 TOOL = {"kind": "tool", "id": "ngiab-run", "version": "0.1.0", "visibility": "public"}
-FLOW = {"kind": "pipeline", "id": "my-flow", "version": "0.1.0", "visibility": "owner"}
+FLOW = {"kind": "pipeline", "id": "me/my-flow", "version": "0.1.0", "title": "Greet, then shout", "visibility": "owner",
+        "inputs": [{"name": "name", "type": "string"}], "outputs": {"upper": {"step": "shout", "output": "upper"}},
+        "steps": [{"name": "greet", "tool": {"id": "hydrowf/memo-greet", "version": "0.1.0"},
+                   "inputs": {"name": {"input": "name"}}},
+                  {"name": "shout", "tool": {"id": "hydrowf/memo-shout", "version": "0.1.0"},
+                   "inputs": {"text": {"step": "greet", "output": "greeting"}}}]}
+TEXT = {"kind": "datatype", "id": "me/text", "version": "1.0.0", "title": "A text file", "visibility": "public",
+        "storage": {"driver": "stac", "format": "other", "item_from": "manifest.json"}}
 
 
 class FakeRegistry:
@@ -24,7 +35,7 @@ class FakeRegistry:
             answer, self.answer = self.answer, None
             return answer
         route, _, query = path.partition("?")
-        parts = route.strip("/").split("/")
+        parts = [unquote(p) for p in route.strip("/").split("/")]
         if parts == ["entries"] and method == "POST":
             if any((x["id"], x["version"]) == (body["id"], body["version"]) for x in self.entries):
                 return 409, {"detail": f"{body['id']}@{body['version']} exists: versions are immutable"}
@@ -55,15 +66,54 @@ def client(registry):
 
 def test_entries_are_listed_as_the_user_sees_them_by_kind(client, registry):
     client.publish(FLOW)
-    assert [x["id"] for x in client.entries()] == ["ngiab-run", "my-flow"]
-    assert [x["id"] for x in client.entries("pipeline")] == ["my-flow"]
+    assert [x["id"] for x in client.entries()] == ["ngiab-run", "me/my-flow"]
+    assert [x["id"] for x in client.entries("pipeline")] == ["me/my-flow"]
     assert registry.requests[-1]["headers"]["Authorization"] == f"Bearer {TOKEN}"
     assert "f=json" not in registry.requests[-1]["path"]                 # /ogc's parameter, not the registry's
 
 
 def test_a_published_entry_comes_back_as_stored(client):
-    assert client.publish(FLOW)["owner"] == "me"
-    assert client.entry("my-flow", "0.1.0")["owner"] == "me"
+    stored = client.publish(FLOW)
+    assert isinstance(stored, Pipeline) and stored.owner == "me"
+
+
+def test_a_model_is_published_as_json_with_its_defaults(client, registry):
+    client.publish(DataType.model_validate(TEXT))
+    body = registry.requests[-1]["body"]
+    assert (body["kind"], body["id"], body["storage"]["driver"], body["owner"]) == ("datatype", "me/text", "stac", "")
+    assert body["storage"]["archive"] == "none"                        # a default, sent: the server's core takes it
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")             # pydantic dumping the unvalidated model, as meant
+def test_a_model_built_without_validation_is_checked_too(client, registry):
+    with pytest.raises(ValidationError):
+        client.publish(Pipeline.model_construct(**{**FLOW, "steps": []}))
+    assert registry.requests == []
+
+
+def test_a_stored_entry_this_core_cannot_read_says_it_was_published(client, registry):
+    registry.answer = (201, {**TEXT, "owner": "me", "added_by_a_newer_core": True})
+    with pytest.raises(ServiceError, match="published me/text@1.0.0, but .* registry.entry"):
+        client.publish(TEXT)
+
+
+def test_an_entry_core_refuses_is_never_sent(client, registry):
+    with pytest.raises(ValidationError):
+        client.publish({**FLOW, "steps": []})
+    assert registry.requests == []
+
+
+def test_get_returns_the_model_and_entry_the_body_as_stored(client):
+    client.publish(TEXT)
+    assert isinstance(client.get("me/text", "1.0.0"), DataType)
+    assert client.entry("me/text", "1.0.0")["owner"] == "me"
+
+
+def test_get_of_an_entry_this_core_cannot_read(client, registry):
+    registry.entries.append({"kind": "tool", "id": "old/tool", "version": "0.1.0"})   # an older core's body
+    with pytest.raises(ValidationError):
+        client.get("old/tool", "0.1.0")
+    assert client.entry("old/tool", "0.1.0")["id"] == "old/tool"
 
 
 def test_publishing_a_version_again_is_refused_with_409(client):

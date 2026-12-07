@@ -11,7 +11,7 @@ the runner (Argo, HPC) is the server's.
 Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryClient`; errors in
 `hydrowf.service`); profiles (`hydrowf.config`); login: a person's device login, a refresh token, client
 credentials or a token you have (`hydrowf.auth`); running pipelines (`hydrowf.runner`); data sources
-(`hydrowf.data`). Coming next: registry helpers.
+(`hydrowf.data`); tools, datatypes and pipelines as hydrowf-core models (`hydrowf.registry`).
 
 ## Which instance
 
@@ -125,6 +125,29 @@ with OgcClient(site.ogc_url, login) as ogc:
   whole or not at all. A `dest` ending in `/` is a folder, made if missing.
 - **`storage_options`** gives read-only keys for one data source. They are secrets and they last minutes:
   ask again when they expire.
+
+## Publish to the registry
+
+```python
+from hydrowf.registry import RegistryClient
+from hydrowf_core.models.entries import Pipeline
+
+with RegistryClient(site.registry_url, login) as registry:
+    stored = registry.publish(Pipeline.model_validate(body))   # or a dict: checked the same way first
+    pipeline = registry.get("me/my-flow", "0.1.0")             # a hydrowf-core model
+    raw = registry.entry("me/my-flow", "0.1.0")                # the body as stored
+```
+
+- `publish` checks the entry against hydrowf-core's models before sending it. A typo raises pydantic's
+  `ValidationError`, and nothing is sent. Checks that need other entries (does the pipeline's tool
+  exist, do the formats match) are the registry's: it answers `Refused` (422) with its problems.
+  A `ServiceError` saying the entry was published means this hydrowf-core can't read the registry's
+  answer; `entry()` returns it as stored.
+- `get` raises `ValidationError` for an entry this hydrowf-core can't read (stored by an older or
+  newer one); `entry` still returns it as stored.
+- Published versions are kept forever: tools, datatypes and pipelines can't be deleted, because runs and
+  other pipelines name them. Publish a new version instead. A data source is withdrawn with
+  `ogc.delete_data(...)` (see above), which deletes its bytes too.
 
 ## Develop
 
