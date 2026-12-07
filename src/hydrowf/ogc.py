@@ -44,6 +44,11 @@ class OgcClient(ServiceClient):
         return self._request("GET", f"/data/{part(namespace)}/{part(name)}/{part(version)}/files/{key_path(path)}",
                              redirect=True)
 
+    def data_credentials(self, namespace: str, name: str, version: str) -> dict:
+        """Read-only S3 keys for a data source's location, to read it in place: access_key_id, secret_access_key,
+        session_token, expiration, endpoint, region, bucket and prefixes. Secrets: never stored or logged here."""
+        return self._dict("GET", f"/data/{part(namespace)}/{part(name)}/{part(version)}/credentials")
+
     def start_upload(self) -> dict:
         """A new upload of the user's: its id, bucket, prefix, S3 endpoint and region, and STS keys that may only
         write it for a while. They are the user's to use; never stored or logged here."""

@@ -13,8 +13,11 @@ dependencies = [
   "urllib3>=2",
 ]
 
+[project.optional-dependencies]
+s3 = ["boto3>=1.34"]     # hydrowf.data.upload: writing with /ogc's upload keys (multipart for big files)
+
 [dependency-groups]
-dev = ["pytest>=8", "flake8>=7"]
+dev = ["pytest>=8", "flake8>=7", "boto3>=1.34"]   # boto3: the s3 extra, tested
 
 [build-system]
 requires = ["hatchling"]

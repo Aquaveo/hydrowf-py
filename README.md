@@ -10,8 +10,8 @@ the runner (Argo, HPC) is the server's.
 
 Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryClient`; errors in
 `hydrowf.service`); profiles (`hydrowf.config`); login: a person's device login, a refresh token, client
-credentials or a token you have (`hydrowf.auth`); running pipelines (`hydrowf.runner`). Coming next: data
-and registry helpers.
+credentials or a token you have (`hydrowf.auth`); running pipelines (`hydrowf.runner`); data sources
+(`hydrowf.data`). Coming next: registry helpers.
 
 ## Which instance
 
@@ -91,6 +91,40 @@ with OgcRunner.from_instance(site, DeviceLogin(site.issuer, site.client_id)) as 
   carries on. A job cancelled meanwhile raises `Refused` (404).
 - `status`, `steps`, `results` read the job; `cancel` stops it **and deletes it, outputs included**.
 - `hydrowf.runner.Runner` is the protocol: code written against it doesn't care which runner it gets.
+
+## Your data
+
+```python
+from hydrowf import data
+from hydrowf.ogc import OgcClient
+
+with OgcClient(site.ogc_url, login) as ogc:
+    entry = data.upload(ogc, ["flows/"], {"id": "me/flows", "version": "1.0.0",
+                                          "type": "hydrowf/teehr-timeseries", "title": "Flows"})
+    data.download(ogc, "me/flows", "1.0.0", "part-0.parquet", "here/")
+    url, options = data.storage_options(ogc, "me/flows", "1.0.0")
+    frame = pandas.read_parquet(url, storage_options=options)     # read in place, with s3fs
+    ogc.data(mine=True), ogc.usage()                              # yours, and your storage against the quota
+    ogc.delete_data("me", "flows", "1.0.0")                       # withdrawn, and its bytes deleted
+```
+
+- **`upload`** needs boto3: `pip install "hydrowf[s3] @ git+https://github.com/Aquaveo/hydrowf-py"`. It
+  writes with keys `/ogc` gives for this one upload, which can only write the upload, then publishes it as
+  your data source.
+  - A folder is the upload's root, so its files keep their layout: a Zarr store or a Parquet folder works
+    as is. Dotfiles go too (Zarr's `.zattrs`).
+  - A file is uploaded under its name.
+  - `file=` publishes one uploaded file instead of the whole upload.
+  - Names may hold only `A-Z a-z 0-9 . _ / -`, and an upload holds at most 10 000 files. Both are checked
+    before anything is sent. Symlinked folders aren't followed.
+  - If the publish is refused (say, a typo in `type`), the error's `upload_id` lets you publish again
+    without sending the files: `ogc.publish_upload(err.upload_id, entry)`.
+  - The upload's keys last minutes. An upload that fails or outlasts them is left for `/ogc` to expire, and
+    counts toward your usage until then.
+- **`download`** follows a presigned link, so your token never goes to the bucket. The file is written
+  whole or not at all. A `dest` ending in `/` is a folder, made if missing.
+- **`storage_options`** gives read-only keys for one data source. They are secrets and they last minutes:
+  ask again when they expire.
 
 ## Develop
 
