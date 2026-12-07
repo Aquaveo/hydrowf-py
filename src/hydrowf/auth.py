@@ -2,6 +2,9 @@
 request (service.ServiceClient's `token`).
 
 - Token: a token you already have (a string), or a callable that gives one (a JupyterHub's, a portal's).
+- DeviceLogin: a person's login, in a notebook or a terminal: it shows a URL and a code, the person logs in in
+  any browser, on any device, and the SDK gets their token (RFC 8628).
+- RefreshToken: a script's or CI's, nobody watching: a person's offline token, read from the environment.
 - ClientCredentials: a service account's (CI, a service): its client id and a secret read from the environment.
 
 No token or secret is ever in a message, a repr or an exception's context, and no frame an error keeps shows it.
@@ -25,6 +28,11 @@ from .service import ServiceError, Unauthorized, Unavailable
 Auth = Callable[[], str]
 MARGIN = 30                      # seconds: a token this close to expiring is renewed first
 ERROR_CODE = re.compile(r"[a-z_]{1,64}")    # RFC 6749's error codes: anything else isn't shown
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+POLL = 5                         # seconds between polls when the issuer names no interval (RFC 8628 3.2)
+LOGIN_WINDOW = 600               # seconds a login code lasts when the issuer doesn't say
+MAX_POLL = 60                    # seconds: the longest wait between polls, whatever the issuer asks
+MAX_WINDOW = 1800                # seconds: the longest a login is waited for, whatever the issuer says
 
 
 class Token:
@@ -40,27 +48,22 @@ class Token:
         return "Token(***)"
 
 
-class ClientCredentials:
-    """OAuth client credentials: the access token of `client_id`'s service account, kept until MARGIN s before
-    it expires. The secret is read from the environment variable `secret_env` each time a token is asked for,
-    never kept here (`env` is the process environment itself; the tests pass a mapping). Several clients, on
-    several threads, may share one."""
+class _Issuer:
+    """What the auths that ask an OIDC issuer share: its discovery document, its JSON answers, and the access
+    token, kept until MARGIN s before it expires. Several clients, on several threads, may share one: the
+    first to need a token gets it, the others wait for it."""
 
-    def __init__(self, issuer: str, client_id: str, secret_env: str = "HYDROWF_CLIENT_SECRET", *,
-                 session: requests.Session | None = None, timeout: float = 30,
-                 env: typing.Mapping[str, str] = os.environ, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, issuer: str, client_id: str, *, session: requests.Session | None, timeout: float,
+                 env: typing.Mapping[str, str], clock: Callable[[], float]):
         if not isinstance(issuer, str) or not issuer.startswith(("https://", "http://")):
             raise ValueError(f"issuer {issuer!r} is not an http(s) URL")
-        self.issuer, self.client_id, self.secret_env = issuer.rstrip("/"), client_id, secret_env
+        self.issuer, self.client_id = issuer.rstrip("/"), client_id
         self.own_session = session is None
         self.session, self.timeout, self.env, self.clock = session or requests.Session(), timeout, env, clock
-        self._endpoint: str | None = None
+        self._discovery: dict | None = None
         self._token: str | None = None
         self._until = 0.0
         self._lock = threading.Lock()
-
-    def __repr__(self) -> str:
-        return f"ClientCredentials({self.issuer!r}, {self.client_id!r}, secret_env={self.secret_env!r})"
 
     def close(self) -> None:
         if self.own_session:
@@ -74,11 +77,12 @@ class ClientCredentials:
             return self._token
 
     def _fetch(self) -> tuple[str, float]:
-        if not self.env.get(self.secret_env):              # checked, not kept: no local holds the secret
-            raise Unauthorized(f"no client secret: set {self.secret_env} for client {self.client_id}")
-        answer = self._token_request()
+        raise NotImplementedError
+
+    def _access(self, answer: dict) -> tuple[str, float]:
+        """The access token and its lifetime from a token answer, which is emptied: no frame keeps the rest."""
         token, lifetime = answer.pop("access_token", None), answer.get("expires_in", 60)
-        del answer
+        answer.clear()
         if not isinstance(token, str) or not token:
             raise ServiceError(f"{self.issuer} answered without an access token")
         if not usable_lifetime(lifetime):
@@ -86,30 +90,38 @@ class ClientCredentials:
             raise ServiceError(f"{self.issuer} answered with a token that has no usable lifetime")
         return token, float(lifetime)
 
-    def _token_endpoint(self) -> str:
-        if self._endpoint is None:
-            doc = self._get(f"{self.issuer}/.well-known/openid-configuration")
-            endpoint = doc.get("token_endpoint")
+    def _refresh_token(self) -> str:
+        raise NotImplementedError
+
+    def _keep(self, refresh: object) -> None:
+        """The refresh token a token answer brought (None without one); kept only by those that log in."""
+
+    def _refreshed(self) -> tuple[str, float]:
+        url = self._endpoint("token_endpoint")
+        answer = self._json(lambda: self.session.post(url, timeout=self.timeout, allow_redirects=False, data={
+            "grant_type": "refresh_token", "client_id": self.client_id,
+            "refresh_token": self._refresh_token()}), f"{self.issuer} refused the refresh token")
+        self._keep(answer.pop("refresh_token", None))
+        return self._access(answer)
+
+    def _endpoint(self, name: str) -> str:
+        """An endpoint the issuer's discovery document names (token_endpoint, ...); discovered once."""
+        if self._discovery is None:
+            doc = self._json(lambda: self.session.get(f"{self.issuer}/.well-known/openid-configuration",
+                                                      timeout=self.timeout, allow_redirects=False), None)
             if str(doc.get("issuer", "")).rstrip("/") != self.issuer:
                 raise ServiceError(f"{self.issuer}'s discovery document names another issuer")
-            if not isinstance(endpoint, str) or not endpoint.startswith(("https://", "http://")):
-                raise ServiceError(f"{self.issuer}'s discovery document has no token endpoint")
-            if self.issuer.startswith("https://") and not endpoint.startswith("https://"):
-                raise ServiceError(f"{self.issuer}'s token endpoint isn't https: the secret would go in clear")
-            self._endpoint = endpoint
-        return self._endpoint
+            self._discovery = doc
+        endpoint, label = self._discovery.get(name), name.replace("_", " ")
+        if not isinstance(endpoint, str) or not endpoint.startswith(("https://", "http://")):
+            raise ServiceError(f"{self.issuer}'s discovery document has no {label}")
+        if self.issuer.startswith("https://") and not endpoint.startswith("https://"):
+            raise ServiceError(f"{self.issuer}'s {label} isn't https: the secret would go in clear")
+        return endpoint
 
-    def _get(self, url: str) -> dict:
-        return self._json(lambda: self.session.get(url, timeout=self.timeout, allow_redirects=False), False)
-
-    def _token_request(self) -> dict:
-        url = self._token_endpoint()
-        return self._json(lambda: self.session.post(url, timeout=self.timeout, allow_redirects=False, data={
-            "grant_type": "client_credentials", "client_id": self.client_id,
-            "client_secret": self.env.get(self.secret_env, "")}), True)     # read in the call: no local keeps it
-
-    def _json(self, send: Callable[[], requests.Response], credentials: bool) -> dict:
-        """The issuer's JSON answer. Asking for a token changes nothing, so any failure to answer is Unavailable."""
+    def _answer(self, send: Callable[[], requests.Response]) -> tuple[int, object]:
+        """The issuer's status and JSON body (None when not JSON). Asking for a token changes nothing, so
+        any failure to answer is Unavailable."""
         failed = None
         try:
             response = send()
@@ -118,19 +130,181 @@ class ClientCredentials:
         if failed:
             raise Unavailable(f"{self.issuer} can't be reached ({failed})")
         status = response.status_code
-        if status >= 500 or status in (408, 429):
-            raise Unavailable(f"{self.issuer} can't answer right now ({status})")
         try:
             body = response.json()
         except ValueError:
             body = None
-        if status in (400, 401, 403) and credentials:     # OAuth's refusals: {"error": "invalid_client", ...}
-            code = body.get("error") if isinstance(body, dict) else None
-            shown = f" ({code})" if isinstance(code, str) and ERROR_CODE.fullmatch(code) else ""
-            raise Unauthorized(f"{self.issuer} refused client {self.client_id}'s credentials{shown}")
+        del response                                  # its request holds the form: no frame keeps it
+        if status >= 500 or status in (408, 429):
+            raise Unavailable(f"{self.issuer} can't answer right now ({status})")
+        return status, body
+
+    def _json(self, send: Callable[[], requests.Response], refused: str | None) -> dict:
+        """The issuer's JSON answer. With `refused`, OAuth's refusals (400, 401, 403: {"error":
+        "invalid_client", ...}) are Unauthorized, with that message and the error code."""
+        status, body = self._answer(send)
+        if status in (400, 401, 403) and refused:
+            raise Unauthorized(refused + shown_code(body))
         if status != 200 or not isinstance(body, dict):
             raise ServiceError(f"{self.issuer} answered {status} with something this client doesn't understand")
         return body
+
+
+class ClientCredentials(_Issuer):
+    """OAuth client credentials: the access token of `client_id`'s service account. The secret is read from the
+    environment variable `secret_env` each time a token is asked for, never kept here (`env` is the process
+    environment itself; the tests pass a mapping)."""
+
+    def __init__(self, issuer: str, client_id: str, secret_env: str = "HYDROWF_CLIENT_SECRET", *,
+                 session: requests.Session | None = None, timeout: float = 30,
+                 env: typing.Mapping[str, str] = os.environ, clock: Callable[[], float] = time.monotonic):
+        super().__init__(issuer, client_id, session=session, timeout=timeout, env=env, clock=clock)
+        self.secret_env = secret_env
+
+    def __repr__(self) -> str:
+        return f"ClientCredentials({self.issuer!r}, {self.client_id!r}, secret_env={self.secret_env!r})"
+
+    def _fetch(self) -> tuple[str, float]:
+        if not self.env.get(self.secret_env):              # checked, not kept: no local holds the secret
+            raise Unauthorized(f"no client secret: set {self.secret_env} for client {self.client_id}")
+        url = self._endpoint("token_endpoint")
+        answer = self._json(lambda: self.session.post(url, timeout=self.timeout, allow_redirects=False, data={
+            "grant_type": "client_credentials", "client_id": self.client_id,
+            "client_secret": self.env.get(self.secret_env, "")}),      # read in the call: no local keeps it
+            f"{self.issuer} refused client {self.client_id}'s credentials")
+        return self._access(answer)
+
+
+class RefreshToken(_Issuer):
+    """A refresh token exchanged for access tokens, nobody watching (scripts, CI): a person's offline token,
+    read from the environment variable `token_env` each time it is used, never kept here. It never starts a
+    login: refused or missing is Unauthorized (get a new one)."""
+
+    def __init__(self, issuer: str, client_id: str, token_env: str = "HYDROWF_REFRESH_TOKEN", *,
+                 session: requests.Session | None = None, timeout: float = 30,
+                 env: typing.Mapping[str, str] = os.environ, clock: Callable[[], float] = time.monotonic):
+        super().__init__(issuer, client_id, session=session, timeout=timeout, env=env, clock=clock)
+        self.token_env = token_env
+
+    def __repr__(self) -> str:
+        return f"RefreshToken({self.issuer!r}, {self.client_id!r}, token_env={self.token_env!r})"
+
+    def _refresh_token(self) -> str:
+        return self.env.get(self.token_env, "")
+
+    def _fetch(self) -> tuple[str, float]:
+        if not self._refresh_token():                       # checked, not kept
+            raise Unauthorized(f"no refresh token: set {self.token_env} to an offline token for {self.client_id}")
+        return self._refreshed()
+
+
+class DeviceLogin(_Issuer):
+    """A person's login (RFC 8628), for notebooks and terminals: the first time a token is asked for, it shows
+    (`show`, print by default) a URL and a code; the person opens the URL in any browser, on any device, logs
+    in and checks the code, and it waits (`sleep`) until they have. Its refresh token then renews the access
+    token, in memory; once the issuer refuses it (the login's session ended), the next token is a new login.
+    For a script nobody watches, use RefreshToken: this one waits for a person. Other threads asking it for a
+    token wait for the login too, so `show` must not ask it for one."""
+
+    def __init__(self, issuer: str, client_id: str, *, scope: str | None = None,
+                 show: Callable[[str], object] = print, sleep: Callable[[float], object] = time.sleep,
+                 session: requests.Session | None = None, timeout: float = 30,
+                 clock: Callable[[], float] = time.monotonic):
+        super().__init__(issuer, client_id, session=session, timeout=timeout, env={}, clock=clock)
+        self.scope, self.show, self.sleep = scope, show, sleep
+        self._refresh: str | None = None
+        self._device_code: str | None = None               # only while a login is waited for
+
+    def __repr__(self) -> str:
+        return f"DeviceLogin({self.issuer!r}, {self.client_id!r})"
+
+    def _refresh_token(self) -> str:
+        return self._refresh or ""
+
+    def _keep(self, refresh: object) -> None:
+        if isinstance(refresh, str) and refresh:
+            self._refresh = refresh
+
+    def _fetch(self) -> tuple[str, float]:
+        if self._refresh:
+            try:
+                return self._refreshed()
+            except Unauthorized:
+                self._refresh = None                        # the login's session ended: log in again
+        return self._login()                                # outside the except: no refusal as its context
+
+    def _login(self) -> tuple[str, float]:
+        url = self._endpoint("device_authorization_endpoint")
+        start = self._json(lambda: self.session.post(url, timeout=self.timeout, allow_redirects=False, data={
+            "client_id": self.client_id, **({"scope": self.scope} if self.scope else {})}),
+            f"{self.issuer} refused a device login for client {self.client_id}")
+        self._device_code = start.pop("device_code", None)
+        try:
+            user_code, uri, full = start.get("user_code"), start.get("verification_uri"), \
+                start.get("verification_uri_complete")
+            if not all(isinstance(v, str) and v for v in (self._device_code, user_code, uri)):
+                raise ServiceError(f"{self.issuer} answered the device login without its codes")
+            shown = full if isinstance(full, str) and full else uri
+            if not self._showable(shown, user_code):
+                raise ServiceError(f"{self.issuer} answered the device login with a URL or code it won't show")
+            self.show(f"To log in to {self.issuer}, open {shown} and check that it shows the code {user_code}")
+            interval, window = start.get("interval", POLL), start.get("expires_in", LOGIN_WINDOW)
+            answer = self._poll(min(max(interval, 1), MAX_POLL) if usable_lifetime(interval) else POLL,
+                                self.clock() + (min(window, MAX_WINDOW) if usable_lifetime(window) else LOGIN_WINDOW))
+        finally:
+            self._device_code = None
+        self._keep(answer.pop("refresh_token", None))
+        return self._access(answer)
+
+    def _showable(self, url: str, user_code: str) -> bool:
+        """A URL and code fit to show a person: printable (no terminal escapes), the URL http(s), and https
+        when the issuer is."""
+        scheme = ("https://",) if self.issuer.startswith("https://") else ("https://", "http://")
+        return url.startswith(scheme) and all(v.isprintable() and " " not in v and len(v) <= 2048
+                                              for v in (url, user_code))
+
+    def _poll(self, interval: float, deadline: float) -> dict:
+        """The token answer once the person has logged in; Unauthorized if they refused or never did,
+        Unavailable if the issuer stayed unreachable until the code expired."""
+        url = self._endpoint("token_endpoint")
+        unreachable = None
+        while True:
+            self.sleep(min(interval, max(0.0, deadline - self.clock())))
+            if self.clock() >= deadline:
+                if unreachable:
+                    raise Unavailable(unreachable)
+                raise Unauthorized(f"the login code for {self.issuer} expired before the login was finished")
+            try:
+                status, body = self._answer(lambda: self.session.post(url, timeout=self.timeout,
+                                                                      allow_redirects=False,
+                                                                      data={"grant_type": DEVICE_GRANT,
+                                                                            "client_id": self.client_id,
+                                                                            "device_code": self._device_code}))
+            except Unavailable as err:                      # RFC 8628 3.5: back off, keep waiting for the person
+                unreachable, interval = str(err), min(interval + 5, MAX_POLL)
+                continue
+            unreachable = None
+            if status == 200:
+                if isinstance(body, dict):
+                    return body
+                raise ServiceError(f"{self.issuer} answered 200 with something this client doesn't understand")
+            code = body.get("error") if isinstance(body, dict) else None
+            if code == "authorization_pending":
+                continue
+            if code == "slow_down":                         # RFC 8628 3.5: 5 s more, for this and every later poll
+                interval = min(interval + 5, MAX_POLL)
+                continue
+            if code == "access_denied":
+                raise Unauthorized(f"the login to {self.issuer} was denied")
+            if code == "expired_token":
+                raise Unauthorized(f"the login code for {self.issuer} expired before the login was finished")
+            raise Unauthorized(f"{self.issuer} refused the device login{shown_code(body)}")   # never waits forever
+
+
+def shown_code(body: object) -> str:
+    """An OAuth error answer's code, to show: " (invalid_client)"; nothing when it isn't one of RFC 6749's."""
+    code = body.get("error") if isinstance(body, dict) else None
+    return f" ({code})" if isinstance(code, str) and ERROR_CODE.fullmatch(code) else ""
 
 
 def usable_lifetime(lifetime) -> bool:

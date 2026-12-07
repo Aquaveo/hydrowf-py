@@ -7,14 +7,16 @@ from datetime import datetime
 import pytest
 import requests
 from fake_http import serving
-from test_auth import ISSUER, SECRET, Answer, FakeIssuer
+from test_auth import ISSUER, SECRET, Answer, Clock, FakeIssuer
+from test_device_login import DEVICE_CODE, OFFLINE, REFRESH, DeviceIssuer, granted, login, pending
 
-from hydrowf.auth import ClientCredentials
+from hydrowf.auth import ClientCredentials, RefreshToken
 from hydrowf.ogc import OgcClient
-from hydrowf.service import Refused, ServiceError, Unauthorized
+from hydrowf.service import Refused, ServiceError, Unauthorized, Unavailable
 
 TOKEN = "eyJ-a-users-token"
 ACCESS = "eyJ-a-service-accounts-token"
+ID_TOKEN = "eyJ-an-id-token"
 
 
 def reachable_locals(err):
@@ -79,6 +81,39 @@ def test_no_issuer_error_keeps_the_secret_or_the_token(answer):
     assert leaks(caught.value, SECRET, ACCESS) == []
 
 
+@pytest.mark.parametrize("polls", [
+    [pending("access_denied")],                                                # the person said no
+    [requests.ConnectionError("down"), pending("access_denied")],              # out a moment, then a no
+    [Answer(200, {"access_token": ACCESS, "refresh_token": REFRESH, "id_token": ID_TOKEN,   # scope openid
+                  "expires_in": float("nan")})],
+])
+def test_no_device_login_error_keeps_its_code_or_tokens(polls):
+    auth, _, _ = login(DeviceIssuer(polls=polls))
+    with pytest.raises(ServiceError) as caught:
+        auth()
+    assert leaks(caught.value, DEVICE_CODE, ACCESS, REFRESH, ID_TOKEN) == []
+
+
+def test_a_refused_refresh_then_a_denied_login_keeps_no_token():
+    auth, clock, _ = login(DeviceIssuer(polls=[granted(), pending("access_denied")],
+                                        refreshes=[Answer(400, {"error": "invalid_grant"})]))
+    auth()
+    clock.now += 300
+    with pytest.raises(Unauthorized) as caught:
+        auth()
+    assert caught.value.__context__ is None
+    assert leaks(caught.value, DEVICE_CODE, REFRESH) == []
+
+
+def test_no_refresh_token_error_keeps_the_offline_token():
+    auth = RefreshToken("https://kc.example/realms/hydrowf", "hydrowf-py", clock=Clock(),
+                        session=DeviceIssuer(refreshes=[Answer(400, {"error": "invalid_grant"})]),
+                        env={"HYDROWF_REFRESH_TOKEN": OFFLINE})
+    with pytest.raises(Unauthorized) as caught:
+        auth()
+    assert leaks(caught.value, OFFLINE) == []
+
+
 def test_an_unusable_token_is_not_shown():
     """A token read from a file keeps its newline: refused, and its frame doesn't keep it."""
     with serving(answering(200)) as url:
@@ -118,3 +153,18 @@ def test_a_refusal_through_requests_keeps_no_secret():
         with pytest.raises(Unauthorized) as caught:
             auth()
     assert leaks(caught.value, SECRET) == []
+
+
+def test_an_issuer_that_cant_answer_keeps_no_response_with_the_form():
+    """A 503 from the token endpoint, through requests: the response's request holds the secret."""
+    def handle(method, path, headers, body):
+        if path.endswith("/.well-known/openid-configuration"):
+            return 200, {"issuer": base[0], "token_endpoint": base[0] + "/token"}
+        return 503, {"error": "down"}
+    base = []
+    with serving(handle) as url:
+        base.append(url)
+        auth = ClientCredentials(url, "hydrowf-cli", env={"HYDROWF_CLIENT_SECRET": SECRET}, timeout=5)
+        with pytest.raises(Unavailable) as caught:
+            auth()
+    assert [name for name, value in reachable_locals(caught.value) if isinstance(value, requests.Response)] == []
