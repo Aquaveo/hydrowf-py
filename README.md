@@ -9,8 +9,9 @@ It uses the [hydrowf-core](https://github.com/Aquaveo/hydrowf-core) models (`Too
 the runner (Argo, HPC) is the server's.
 
 Status: the HTTP clients (`hydrowf.ogc.OgcClient`, `hydrowf.registry.RegistryClient`; errors in
-`hydrowf.service`); profiles (`hydrowf.config`); a token or client credentials (`hydrowf.auth`). Coming
-next: device login, jobs, data and registry helpers.
+`hydrowf.service`); profiles (`hydrowf.config`); login: a person's device login, a refresh token, client
+credentials or a token you have (`hydrowf.auth`). Coming next: a login that outlasts the kernel, offline tokens,
+jobs, data and registry helpers.
 
 ## Which instance
 
@@ -34,16 +35,23 @@ client_id = "hydrowf-py"
 An auth is any callable that returns a bearer token; the clients ask it before every request.
 
 ```python
-from hydrowf.auth import ClientCredentials, Token
+from hydrowf.auth import DeviceLogin
 from hydrowf.config import instance
 from hydrowf.ogc import OgcClient
 
 site = instance()
-auth = ClientCredentials(site.issuer, site.client_id)    # the secret from HYDROWF_CLIENT_SECRET
-# or Token("eyJ...") / Token(get_token): a token you already have
+auth = DeviceLogin(site.issuer, site.client_id)
 with OgcClient(site.ogc_url, auth) as ogc:
-    print(ogc.jobs())
+    print(ogc.jobs())    # first time: "To log in to ..., open <URL> and check that it shows the code ABCD-EFGH"
 ```
+
+- `DeviceLogin`: a person, in a notebook or a terminal. Open the URL in any browser, on any device (your
+  phone will do), and log in there: the SDK never sees your password. The login then renews itself until
+  Keycloak ends its session (by default 30 minutes unused or 10 hours), and the next request asks again.
+- `RefreshToken(site.issuer, site.client_id)`: a script or CI, nobody watching. It exchanges the offline token
+  in `HYDROWF_REFRESH_TOKEN`; refused or missing, it raises `Unauthorized` and never waits for a login.
+- `ClientCredentials(site.issuer, site.client_id)`: a service account, its secret in `HYDROWF_CLIENT_SECRET`.
+- `Token("eyJ...")` or `Token(get_token)`: a token you already have.
 
 ## Develop
 
