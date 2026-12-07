@@ -1,7 +1,9 @@
 """No error keeps a token or secret in a frame it can reach: what an error reporter that shows locals (an error
 tracker, a debug page, pytest --showlocals) would find, walked here without one."""
+import os
 import socket
 import time
+import warnings
 from datetime import datetime
 
 import pytest
@@ -168,3 +170,37 @@ def test_an_issuer_that_cant_answer_keeps_no_response_with_the_form():
         with pytest.raises(Unavailable) as caught:
             auth()
     assert [name for name, value in reachable_locals(caught.value) if isinstance(value, requests.Response)] == []
+
+
+@pytest.mark.parametrize("revoke", [Answer(503, {}), requests.ConnectionError("down")])
+def test_a_logout_the_issuer_doesnt_take_keeps_no_token(revoke):
+    auth, _, _ = login(DeviceIssuer(polls=[granted()], revoke=revoke))
+    auth()
+    with pytest.raises(Unavailable) as caught:
+        auth.logout()
+    assert leaks(caught.value, REFRESH) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() == 0, reason="needs POSIX modes, not root")
+def test_a_cache_failure_raised_as_an_error_keeps_no_token(tmp_path):
+    """With warnings as errors (-W error), the warning that the login isn't kept is raised: no token in it."""
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o500)
+    auth, _, _ = login(DeviceIssuer(polls=[Answer(200, {"access_token": ACCESS, "refresh_token": REFRESH,
+                                                        "expires_in": 300})]), cache=locked / "logins")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(UserWarning, match="the login isn't kept") as caught:
+            auth()
+    assert caught.value.__context__ is None
+    assert leaks(caught.value, ACCESS, REFRESH) == []
+    assert auth() == ACCESS                               # stored before the save failed: nothing lost
+
+
+@pytest.mark.parametrize("refresh", [requests.ConnectionError("down"), Answer(200, {"access_token": ""})])
+def test_a_kept_login_whose_refresh_fails_keeps_no_token(tmp_path, refresh):
+    login(DeviceIssuer(polls=[granted()]), cache=tmp_path)[0]()
+    auth, _, _ = login(DeviceIssuer(refreshes=[refresh]), cache=tmp_path)
+    with pytest.raises(ServiceError) as caught:
+        auth()
+    assert leaks(caught.value, REFRESH) == []
