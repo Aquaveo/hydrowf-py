@@ -86,6 +86,10 @@ class FakeOgc:
                                           "delete data to resume it", "usage": {"total": 50_200_000_000}}
                 self.paused.discard(job_id)
                 return 200, {"jobID": job_id, "status": "running"}
+            if parts[2:3] == ["steps"] and parts[4:] == ["log"]:
+                tail = int(path.split("tail=")[1].split("&")[0])
+                return 200, {"jobID": job_id, "step": parts[3], "status": "running",
+                             "log": "\n".join(f"line {n}" for n in range(1, 4)[-tail:]), "truncated": tail < 3}
             if parts[2:] == ["steps"]:
                 return 200, {"jobID": job_id, "steps": {"sim": "successful", "rerun": "running"}}
             if method == "DELETE":
@@ -230,6 +234,15 @@ def test_a_job_is_ogcs_record_and_jobs_list_them(client, ogc):
 
 def test_steps_are_each_steps_status(client):
     assert client.steps(start(client))["steps"] == {"sim": "successful", "rerun": "running"}
+
+
+def test_a_steps_log_is_its_last_lines(client, ogc):
+    job_id = start(client)
+    assert client.step_log(job_id, "sim") == {"jobID": job_id, "step": "sim", "status": "running",
+                                              "log": "line 1\nline 2\nline 3", "truncated": False}
+    assert client.step_log(job_id, "a/b", tail=1)["log"] == "line 3"
+    assert ogc.requests[-1]["path"].startswith(f"/ogc/jobs/{job_id}/steps/a%2Fb/log?")
+    assert "tail=1" in ogc.requests[-1]["path"]
 
 
 def test_a_paused_job_resumes_once_there_is_room(client, ogc):
