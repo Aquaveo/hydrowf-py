@@ -8,7 +8,7 @@
         runner.wait(job)                     # the final status; Paused if it stops at your storage quota
         runner.results(job)
 
-OgcRunner talks to one OGC API instance, which runs one runner (argo, hpc): its profile says which. Before a
+OgcRunner talks to one OGC API instance, which runs one runner (argo, hpc): its landing page says which. Before a
 job is submitted, every step's tool must run on that runner (the tool's `runs_on`), checked here against the
 registry, so a pipeline sent to the wrong instance is refused at once with the step that can't run there.
 """
@@ -67,10 +67,25 @@ class OgcRunner:
 
     @classmethod
     def from_instance(cls, site: Instance, auth: Callable[[], str]) -> OgcRunner:
-        """The runner of a profile (hydrowf.config.instance()), its requests sent with `auth`'s token."""
+        """The runner of a profile (hydrowf.config.instance()), its requests sent with `auth`'s token. Its runner
+        is the one the OGC API says it runs; a profile's `runner` is only needed for an /ogc that doesn't say, and
+        a profile naming another one is refused (ConfigError): the instance runs the jobs, not the profile."""
         if not site.registry_url:
             raise ConfigError("a runner needs the profile's registry_url: the pipelines' tools are read there")
-        return cls(OgcClient(site.ogc_url, auth), RegistryClient(site.registry_url, auth), site.runner)
+        ogc = OgcClient(site.ogc_url, auth)
+        try:
+            served = ogc.runner()
+            if site.runner and served and site.runner != served:
+                raise ConfigError(f"the profile's runner is {site.runner}, but {site.ogc_url} runs {served}: "
+                                  "drop runner from the profile, or use the profile of an instance that runs it")
+            runner = served or site.runner
+            if not runner:
+                raise ConfigError(f"{site.ogc_url} doesn't say which runner runs its jobs (an older hydrowf-ogc): "
+                                  "add runner to the profile")
+        except BaseException:
+            ogc.close()
+            raise
+        return cls(ogc, RegistryClient(site.registry_url, auth), runner)
 
     def __enter__(self) -> OgcRunner:
         return self

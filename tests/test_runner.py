@@ -1,4 +1,7 @@
+from contextlib import contextmanager
+
 import pytest
+from fake_http import serving
 
 from hydrowf.config import ConfigError, Instance
 from hydrowf.runner import OgcRunner, Paused, UnsupportedRunner
@@ -183,6 +186,28 @@ def test_from_instance_needs_the_registry():
         OgcRunner.from_instance(Instance("https://example.org/ogc"), lambda: "t")
 
 
-def test_from_instance_takes_the_profile_runner():
-    with OgcRunner.from_instance(Instance("https://e.org/ogc", "https://e.org/registry", "hpc"), lambda: "t") as r:
-        assert (r.runner, r.ogc.base_url, r.registry.base_url) == ("hpc", "https://e.org/ogc", "https://e.org/registry")
+@contextmanager
+def landing(page):
+    """An /ogc whose landing page is `page`: its URL."""
+    with serving(lambda method, path, headers, body: (200, page)) as url:
+        yield f"{url}/ogc"
+
+
+@pytest.mark.parametrize("profile", [None, "argo"])
+def test_from_instance_takes_the_runner_the_ogc_api_says(profile):
+    with landing({"title": "hydrowf", "links": [], "runner": "argo"}) as ogc_url:
+        with OgcRunner.from_instance(Instance(ogc_url, "https://e.org/registry", profile), lambda: "t") as r:
+            assert (r.runner, r.ogc.base_url, r.registry.base_url) == ("argo", ogc_url, "https://e.org/registry")
+
+
+def test_from_instance_refuses_a_profile_naming_another_runner():
+    with landing({"links": [], "runner": "argo"}) as ogc_url, pytest.raises(ConfigError, match="runs argo"):
+        OgcRunner.from_instance(Instance(ogc_url, "https://e.org/registry", "hpc"), lambda: "t")
+
+
+def test_an_older_ogc_api_needs_the_profile_runner():
+    with landing({"links": []}) as ogc_url:
+        with OgcRunner.from_instance(Instance(ogc_url, "https://e.org/registry", "hpc"), lambda: "t") as r:
+            assert r.runner == "hpc"
+        with pytest.raises(ConfigError, match="add runner to the profile"):
+            OgcRunner.from_instance(Instance(ogc_url, "https://e.org/registry"), lambda: "t")
