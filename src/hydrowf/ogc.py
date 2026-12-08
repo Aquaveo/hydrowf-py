@@ -79,6 +79,12 @@ class OgcClient(ServiceClient):
         while the job is paused at the storage quota, "paused": {"since", "until"}."""
         return self._dict("GET", f"/jobs/{part(job_id)}/steps")
 
+    def step_log(self, job_id: str, step: str, tail: int = 200) -> dict:
+        """{"jobID", "step", "status", "log", "truncated"}: the last `tail` lines (at most 1000) a step's tool
+        wrote, while the cluster keeps its pod; empty before it starts and once the run is cleaned up. Read again
+        to follow a running step. A step not in the job is Refused 404."""
+        return self._dict("GET", f"/jobs/{part(job_id)}/steps/{part(step)}/log", params={"tail": tail})
+
     def resume(self, job_id: str) -> dict:
         """Carry on a job paused at the storage quota, at its next step. Refused 409 when it isn't paused, 413
         (the usage in the message) while the user is still at the quota. Resuming twice changes nothing, so an
