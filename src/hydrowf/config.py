@@ -8,12 +8,12 @@ HYDROWF_RUNNER, HYDROWF_ISSUER, HYDROWF_CLIENT_ID), then a profile in the config
     [profiles.default]
     ogc_url = "https://example.org/ogc"
     registry_url = "https://example.org/registry"
-    runner = "argo"
     issuer = "https://example.org/realms/hydrowf"
     client_id = "hydrowf-py"
 
 The profile is the one named by the argument, else HYDROWF_PROFILE, else "default". An OGC API instance runs
-one runner, so a deployment with two (argo, hpc) is two profiles.
+one runner, so a deployment with two (argo, hpc) is two profiles. The instance says which runner it runs (its
+landing page), so `runner = "argo"` (or "hpc") is only needed for an older hydrowf-ogc that doesn't.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class ConfigError(ValueError):
 class Instance:
     ogc_url: str
     registry_url: str | None = None          # publishing, and running pipelines (their tools' runs_on)
-    runner: str = "argo"
+    runner: str | None = None                # the OGC API says (OgcRunner.from_instance); an older one: name it
     issuer: str | None = None                # the OIDC issuer its tokens come from
     client_id: str | None = None             # the client to log in as
 
@@ -69,7 +69,7 @@ def instance(profile: str | None = None, *, ogc_url: str | None = None, registry
     if values["runner"] and values["runner"] not in RUNNERS:
         raise ConfigError(f"runner {values['runner']!r} is not one of {', '.join(RUNNERS)}")
     urls = {key: values[key].rstrip("/") if values[key] else None for key in URLS}
-    return Instance(**urls, runner=values["runner"] or "argo", client_id=values["client_id"] or None)
+    return Instance(**urls, runner=values["runner"] or None, client_id=values["client_id"] or None)
 
 
 def read_profile(path: Path, name: str, required: bool) -> dict:

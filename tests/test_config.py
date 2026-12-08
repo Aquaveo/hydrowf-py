@@ -25,7 +25,7 @@ def test_the_runners_are_cores():
 
 def test_the_default_profile_when_none_is_named(tmp_path):
     assert instance(path=write(tmp_path), env={}) == Instance(
-        "https://file.example/ogc", "https://file.example/registry", "argo")
+        "https://file.example/ogc", "https://file.example/registry", None)    # no runner named: the instance says
 
 
 def test_a_named_profile_by_argument_or_environment(tmp_path):
@@ -50,7 +50,7 @@ def test_the_login_settings(tmp_path):
 
 def test_no_file_needs_no_profile_when_the_values_are_given(tmp_path):
     got = instance(path=tmp_path / "missing.toml", env={"HYDROWF_OGC_URL": "http://localhost:8010/ogc"})
-    assert got == Instance("http://localhost:8010/ogc", None, "argo")
+    assert got == Instance("http://localhost:8010/ogc", None, None)          # the runner: the instance says
 
 
 def test_the_config_file_location(tmp_path):

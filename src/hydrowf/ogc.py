@@ -10,6 +10,12 @@ class OgcClient(ServiceClient):
     name = "/ogc"
     params = {"f": "json"}
 
+    def runner(self) -> str | None:
+        """What runs this instance's jobs (argo, hpc), as its landing page says; None from an /ogc that doesn't
+        say (before hydrowf-ogc reported it)."""
+        runner = self._dict("GET", "").get("runner")
+        return runner if isinstance(runner, str) and runner else None
+
     def describe(self, process_id: str) -> dict:
         return self._dict("GET", f"/processes/{part(process_id)}")
 

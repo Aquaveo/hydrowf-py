@@ -26,7 +26,7 @@ in `~/.config/hydrowf/config.toml`:
 [profiles.default]
 ogc_url = "https://example.org/ogc"
 registry_url = "https://example.org/registry"
-runner = "argo"            # argo or hpc: an OGC API instance runs one, so two runners are two profiles
+# runner = "argo"          # only for an older hydrowf-ogc: an instance says which runner it runs (one each)
 issuer = "https://example.org/realms/hydrowf"     # where its users log in
 client_id = "hydrowf-py"
 ```
