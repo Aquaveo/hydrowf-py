@@ -2,6 +2,7 @@ from contextlib import contextmanager
 
 import pytest
 from fake_http import serving
+from hydrowf_core.models.entries import Config
 
 from hydrowf.config import ConfigError, Instance
 from hydrowf.runner import OgcRunner, Paused, UnsupportedRunner
@@ -90,6 +91,14 @@ def test_submit_runs_the_version_asked_for():
     ogc = Ogc()
     runner(ogc).submit(PIPELINE, {}, version="1.10.0")
     assert ogc.executed[0][0] == "hydrowf:flow@1.10.0"
+
+
+def test_submit_passes_a_published_config_as_its_reference():
+    config = Config.model_validate({"kind": "config", "id": "me/hello", "version": "0.1.0", "title": "Hello",
+                                    "type": {"id": "me/greeting", "version": "1.0.0"}, "value": {"text": "hi"}})
+    ogc = Ogc()
+    runner(ogc).submit(PIPELINE, {"settings": config, "other": "me/bye@0.2.0", "gage": "1"})
+    assert ogc.executed[0][1] == {"settings": "me/hello@0.1.0", "other": "me/bye@0.2.0", "gage": "1"}
 
 
 def test_submit_when_ogc_describes_no_version():

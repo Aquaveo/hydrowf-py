@@ -3,19 +3,20 @@ publishing their pipelines. Answers are the registry's JSON. Errors: see service
 refuses is Refused with its problems as the reason (422), 409 for a version that exists, 403 for an id
 that's someone else's.
 
-Entries are hydrowf-core's models (Tool, DataType, DataSource, Pipeline): publish() checks one before sending
-it, get() returns one. The registry keeps every published version: tools, datatypes and pipelines are never
-deleted (runs and pipelines name them); a data source is withdrawn with OgcClient.delete_data, its bytes too."""
+Entries are hydrowf-core's models (Tool, DataType, DataSource, ConfigSchema, Config, Pipeline): publish() checks
+one before sending it (a config against its schema too), get() returns one. The registry keeps every published
+version: tools, datatypes, schemas, configs and pipelines are never deleted (runs and pipelines name them); a data
+source is withdrawn with OgcClient.delete_data, its bytes too."""
 from __future__ import annotations
 
-from hydrowf_core.models.entries import Entry
+from hydrowf_core.models.entries import Config, ConfigSchema, Entry, config_problems
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from .service import Refused, ServiceClient, ServiceError, part
 
 ENTRY: TypeAdapter[Entry] = TypeAdapter(Entry)
 
-KINDS = ("tool", "datatype", "data", "pipeline")
+KINDS = ("tool", "datatype", "data", "schema", "config", "pipeline")
 
 
 class RegistryClient(ServiceClient):
@@ -40,8 +41,11 @@ class RegistryClient(ServiceClient):
         """Publish one entry version as the user: the entry as stored (its owner is the user). A dict is
         checked against hydrowf-core's models first (a model too): pydantic's ValidationError, nothing sent. What
         needs other entries (a pipeline's tools, their formats) the registry checks: Refused 422 with its problems.
+        A config is checked here against its schema (fetched), as the registry would: Refused 422, nothing sent.
         A ServiceError when it was stored but this hydrowf-core can't read the answer: entry() gives it."""
         model = ENTRY.validate_python(entry.model_dump() if isinstance(entry, BaseModel) else entry)
+        if isinstance(model, Config):
+            self._check_config(model)
         stored = self._dict("POST", "/entries", json=model.model_dump(mode="json"))
         try:
             return ENTRY.validate_python(stored)
@@ -49,3 +53,20 @@ class RegistryClient(ServiceClient):
             unreadable = f"{model.id}@{model.version}"
         raise ServiceError(f"published {unreadable}, but this hydrowf-core can't read the registry's answer (a newer "
                            "core's?): registry.entry() gives it as stored")
+
+    def _check_config(self, config: Config) -> None:
+        """Refused 422 when `config`'s type is unknown (or not yours), isn't a schema, or its value doesn't follow it:
+        core's own check. A schema this core can't read (an older or newer core's) is left to the registry."""
+        where, of = f"config {config.id}@{config.version}", f"{config.type.id}@{config.type.version}"
+        try:
+            schema = self.get(config.type.id, config.type.version)
+        except Refused as refused:
+            if refused.status != 404:
+                raise
+            raise Refused(422, f"{where}: its type {of} is unknown (or not yours)") from refused
+        except ValidationError:
+            return
+        if not isinstance(schema, ConfigSchema):
+            raise Refused(422, f"{where}: its type {of} is a {schema.kind}, not a schema")
+        if problems := config_problems(config.value, schema.json_schema):
+            raise Refused(422, f"{where} doesn't follow {of}: {'; '.join(problems)}")
