@@ -4,7 +4,7 @@ from urllib.parse import unquote
 
 import pytest
 from fake_http import serving
-from hydrowf_core.models.entries import DataType, Pipeline
+from hydrowf_core.models.entries import Config, DataType, Pipeline
 from pydantic import ValidationError
 
 from hydrowf.registry import RegistryClient
@@ -78,15 +78,37 @@ def test_a_published_entry_comes_back_as_stored(client):
 
 
 GREETING = {"kind": "schema", "id": "me/greeting", "version": "1.0.0", "title": "A greeting", "visibility": "owner",
-            "json_schema": {"type": "object", "properties": {"text": {"type": "string"}}}}
+            "json_schema": {"type": "object", "properties": {"text": {"type": "string"}},
+                            "additionalProperties": False}}
 HELLO = {"kind": "config", "id": "me/hello", "version": "0.1.0", "title": "Hello", "visibility": "owner",
          "type": {"id": "me/greeting", "version": "1.0.0"}, "value": {"text": "hi"}}
 
 
-@pytest.mark.parametrize("entry", [GREETING, HELLO], ids=["schema", "config"])
-def test_schemas_and_configs_are_published_too(client, entry):
-    stored = client.publish(entry)
-    assert (stored.kind, stored.id, stored.owner) == (entry["kind"], entry["id"], "me")
+def test_a_schema_then_a_config_following_it_are_published_and_listed_by_kind(client):
+    assert (client.publish(GREETING).kind, client.publish(HELLO).owner) == ("schema", "me")
+    assert [x["id"] for x in client.entries("schema")] == ["me/greeting"]
+    assert [x["id"] for x in client.entries("config")] == ["me/hello"]
+
+
+@pytest.mark.parametrize("config, reason", [
+    ({**HELLO, "value": {"text": 3}}, "config me/hello@0.1.0 doesn't follow me/greeting@1.0.0: text: 3 is not of type "
+                                      "'string'"),
+    ({**HELLO, "type": {"id": "me/my-flow", "version": "0.1.0"}}, "its type me/my-flow@0.1.0 is a pipeline, not a "
+                                                                  "schema"),
+    ({**HELLO, "type": {"id": "me/nothing", "version": "1.0.0"}}, "its type me/nothing@1.0.0 is unknown (or not "
+                                                                  "yours)"),
+    ({**HELLO, "value": {"text": 3, "extra": True}}, "the top level: Additional properties are not allowed ('extra' "
+                                                     "was unexpected); text: 3 is not of type 'string'"),
+    (Config.model_validate({**HELLO, "value": {"text": 3}}), "text: 3 is not of type 'string'"),
+], ids=["a value it doesn't follow", "a type that isn't a schema", "an unknown schema", "several problems",
+        "a model, not a dict"])
+def test_a_config_is_checked_against_its_schema_before_anything_is_sent(client, registry, config, reason):
+    client.publish(GREETING)
+    registry.entries.append({**FLOW, "owner": "me"})
+    with pytest.raises(Refused) as refused:
+        client.publish(config)
+    assert refused.value.status == 422 and reason in str(refused.value)
+    assert [r["method"] for r in registry.requests if r["path"] == "/entries"] == ["POST"]    # the schema's only
 
 
 def test_a_model_is_published_as_json_with_its_defaults(client, registry):
@@ -179,3 +201,8 @@ def test_datatypes_are_listed_by_kind_too(client, registry):
     registry.entries.append({"kind": "datatype", "id": "hydrowf/ngen-run", "version": "1.0.0", "visibility": "public",
                              "storage": {"driver": "stac", "archive": "tgz"}})
     assert [x["id"] for x in client.entries("datatype")] == ["hydrowf/ngen-run"]
+
+
+def test_a_config_whose_schema_this_core_cant_read_is_left_to_the_registry(client, registry):
+    registry.entries.append({**GREETING, "owner": "me", "json_schema": {"type": "object", "patternProperties": {}}})
+    assert client.publish(HELLO).id == "me/hello"                       # sent: the registry checks it with its core

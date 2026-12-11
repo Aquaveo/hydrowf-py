@@ -18,7 +18,7 @@ import time
 import typing
 from collections.abc import Callable, Sequence
 
-from hydrowf_core.models.entries import Tool, ogc_id
+from hydrowf_core.models.entries import Config, Tool, ogc_id
 
 from .config import ConfigError, Instance
 from .ogc import OgcClient
@@ -100,7 +100,9 @@ class OgcRunner:
     def submit(self, pipeline: str, inputs: dict, *, version: str | None = None, keep: Sequence[str] = ()) -> str:
         """Start `pipeline` (an entry id, "<namespace>/<name>"; the version /ogc runs for it unless `version`)
         with `inputs`, keeping the step outputs `keep` ("<step>/<output>") past the job. Its tools are checked
-        first (UnsupportedRunner), and the version checked is the version run. The job's id."""
+        first (UnsupportedRunner), and the version checked is the version run. A config input is its reference
+        ("<id>@<version>") or a published Config (registry.publish's answer). The job's id."""
+        inputs = {name: f"{v.id}@{v.version}" if isinstance(v, Config) else v for name, v in inputs.items()}
         version = version or self.latest(pipeline)
         self.check(pipeline, version)
         answer = self.ogc.execute(f"{ogc_id(pipeline)}@{version}", inputs, keep)
