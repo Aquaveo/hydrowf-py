@@ -77,6 +77,18 @@ def test_a_published_entry_comes_back_as_stored(client):
     assert isinstance(stored, Pipeline) and stored.owner == "me"
 
 
+GREETING = {"kind": "schema", "id": "me/greeting", "version": "1.0.0", "title": "A greeting", "visibility": "owner",
+            "json_schema": {"type": "object", "properties": {"text": {"type": "string"}}}}
+HELLO = {"kind": "config", "id": "me/hello", "version": "0.1.0", "title": "Hello", "visibility": "owner",
+         "type": {"id": "me/greeting", "version": "1.0.0"}, "value": {"text": "hi"}}
+
+
+@pytest.mark.parametrize("entry", [GREETING, HELLO], ids=["schema", "config"])
+def test_schemas_and_configs_are_published_too(client, entry):
+    stored = client.publish(entry)
+    assert (stored.kind, stored.id, stored.owner) == (entry["kind"], entry["id"], "me")
+
+
 def test_a_model_is_published_as_json_with_its_defaults(client, registry):
     client.publish(DataType.model_validate(TEXT))
     body = registry.requests[-1]["body"]
