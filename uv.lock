@@ -230,7 +230,7 @@ wheels = [
 [[package]]
 name = "hydrowf-core"
 version = "0.1.0"
-source = { git = "https://github.com/Aquaveo/hydrowf-core?rev=290efb550091965962859e277bcf0aafc3ed467d#290efb550091965962859e277bcf0aafc3ed467d" }
+source = { git = "https://github.com/Aquaveo/hydrowf-core?rev=e287236a321dffc483b506c31138455f1fbc917a#e287236a321dffc483b506c31138455f1fbc917a" }
 dependencies = [
     { name = "jsonschema" },
     { name = "pydantic" },
@@ -263,7 +263,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "boto3", marker = "extra == 's3'", specifier = ">=1.34" },
-    { name = "hydrowf-core", git = "https://github.com/Aquaveo/hydrowf-core?rev=290efb550091965962859e277bcf0aafc3ed467d" },
+    { name = "hydrowf-core", git = "https://github.com/Aquaveo/hydrowf-core?rev=e287236a321dffc483b506c31138455f1fbc917a" },
     { name = "requests", specifier = ">=2.32" },
     { name = "urllib3", specifier = ">=2" },
 ]
