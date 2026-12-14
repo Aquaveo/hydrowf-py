@@ -78,6 +78,8 @@ class FakeOgc:
                 return 200, {"job": job_id, "output": "to-cng/cng", "deleted": 3}           # /ogc's shape
             if parts[2:-1] == ["outputs", "to-cng", "cng"] and parts[-1] == "publish" and method == "POST":
                 return 201, {**body, "kind": "data", "owner": "u1"}
+            if parts[2:-1] == ["outputs", "to-cng", "cng"] and parts[-1] == "config" and method == "POST":
+                return 201, {**{k: v for k, v in body.items() if k != "schema"}, "kind": "config", "owner": "u1"}
             if parts[2:] == ["resume"] and method == "POST":           # hydrowf-ogc's answers
                 if job_id not in self.paused:
                     return 409, {"error": f"job {job_id} is Running, not paused at the storage quota"}
@@ -159,6 +161,16 @@ def test_a_kept_output_is_published_as_the_user(client, ogc):
     assert stored == {"id": "alice/my-run", "version": "1.0.0", "kind": "data", "owner": "u1"}
     assert request["method"] == "POST" and request["path"].startswith(f"/ogc/jobs/{job_id}/outputs/to-cng/cng/publish")
     assert request["body"] == {"id": "alice/my-run", "version": "1.0.0"}
+
+
+def test_a_file_output_is_saved_as_a_config_of_the_user(client, ogc):
+    job_id = start(client)
+    named = {"id": "alice/my-realization", "version": "0.1.0", "schema": "hydrowf/ngen-realization@2.0.0"}
+    stored = client.save_output_as_config(job_id, "to-cng", "cng", named)
+    request = ogc.requests[-1]
+    assert stored["kind"] == "config" and stored["owner"] == "u1"
+    assert request["method"] == "POST" and request["path"].startswith(f"/ogc/jobs/{job_id}/outputs/to-cng/cng/config")
+    assert request["body"] == named
 
 
 def test_a_kept_output_is_deleted_as_the_user_and_the_job_stays(client, ogc):
