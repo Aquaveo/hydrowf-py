@@ -31,6 +31,12 @@ class OgcClient(ServiceClient):
         OutcomeUnknown if it may have been published anyway."""
         return self._dict("POST", f"/jobs/{part(job_id)}/outputs/{part(step)}/{part(output)}/publish", json=entry)
 
+    def save_output_as_config(self, job_id: str, step: str, output: str, config: dict) -> dict:
+        """Save a small file output of the user's job as a config of theirs: the registry's stored entry. `config`
+        names it and its schema: {id, version, title, schema: "<id>@<version>", description?, visibility?}; the
+        value is the file's, checked against the schema. OutcomeUnknown if it may have been saved anyway."""
+        return self._dict("POST", f"/jobs/{part(job_id)}/outputs/{part(step)}/{part(output)}/config", json=config)
+
     def delete_output(self, job_id: str, step: str, output: str) -> dict:
         """Delete a kept output of the user's finished job, never published: /ogc's answer. A kept output outlives
         its job, so this is the way to remove one before the job is dismissed."""
