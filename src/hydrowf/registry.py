@@ -5,8 +5,8 @@ that's someone else's.
 
 Entries are hydrowf-core's models (Tool, DataType, DataSource, ConfigSchema, Config, Pipeline): publish() checks
 one before sending it (a config against its schema too), get() returns one. The registry keeps every published
-version: tools, datatypes, schemas, configs and pipelines are never deleted (runs and pipelines name them); a data
-source is withdrawn with OgcClient.delete_data, its bytes too."""
+version: none is deleted, since runs and pipelines name them. withdraw() takes one of the user's versions out of
+listings and new references, its body kept; a data source is withdrawn with OgcClient.delete_data, its bytes too."""
 from __future__ import annotations
 
 from hydrowf_core.models.entries import Config, ConfigSchema, Entry, config_problems
@@ -36,6 +36,12 @@ class RegistryClient(ServiceClient):
         """One entry version as a hydrowf-core model. pydantic's ValidationError when this core can't read it
         (stored by an older or newer one): entry() still gives it as stored."""
         return ENTRY.validate_python(self.entry(entry_id, version))
+
+    def withdraw(self, entry_id: str, version: str) -> None:
+        """Withdraw one of the user's entry versions: left out of listings and new references, its body kept for the
+        runs and pipelines that name it. Refused 403 for someone else's, 404 for one the registry doesn't know. A
+        withdrawn version is never published again under the same number."""
+        self._request("DELETE", f"/entries/{part(entry_id)}/{part(version)}")
 
     def publish(self, entry: Entry | dict) -> Entry:
         """Publish one entry version as the user: the entry as stored (its owner is the user). A dict is

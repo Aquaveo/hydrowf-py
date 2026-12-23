@@ -79,9 +79,9 @@ class ServiceClient:
             self.session.close()
 
     def _request(self, method: str, path: str, headers: dict | None = None, params: dict | None = None,
-                 redirect: bool = False, **kwargs) -> dict | list | str:
-        """The answer's JSON; with `redirect`, the http(s) address a 302 or 307 sends the caller to (a presigned
-        download), which is never followed here."""
+                 redirect: bool = False, **kwargs) -> dict | list | str | None:
+        """The answer's JSON, or None for a 204 (done, no body); with `redirect`, the http(s) address a 302 or 307
+        sends the caller to (a presigned download), which is never followed here."""
         if "json" in kwargs:      # encoded before the token is read: a body that can't be has no token in its frames
             try:
                 kwargs["data"] = json.dumps(kwargs.pop("json"), allow_nan=False).encode()
@@ -122,6 +122,8 @@ class ServiceClient:
             raise ServiceError(f"{self.name} answered {status} where a redirect to a download was expected")
         if status >= 300:
             raise ServiceError(f"{self.name} answered {status}, a redirect: check its URL setting")
+        if status == 204:                             # done, nothing to say: a withdrawal
+            return None
         try:
             body = response.json()
         except ValueError:
