@@ -44,6 +44,14 @@ class FakeRegistry:
         if parts == ["entries"]:
             kind = dict(p.split("=") for p in query.split("&") if p).get("kind")
             return 200, [x for x in self.entries if kind in (None, x["kind"])]
+        if parts[0] == "entries" and len(parts) == 3 and method == "DELETE":
+            found = [x for x in self.entries if (x["id"], x["version"]) == (parts[1], parts[2])]
+            if not found:
+                return 404, {"detail": f"no entry {parts[1]}@{parts[2]}"}
+            if found[0].get("owner") != "me":
+                return 403, {"detail": f"{parts[1]} isn't yours"}
+            self.entries.remove(found[0])
+            return 204, "", "application/json"
         if parts[0] == "entries" and len(parts) == 3:
             found = [x for x in self.entries if (x["id"], x["version"]) == (parts[1], parts[2])]
             return (200, found[0]) if found else (404, {"detail": f"no entry {parts[1]}@{parts[2]}"})
@@ -206,3 +214,20 @@ def test_datatypes_are_listed_by_kind_too(client, registry):
 def test_a_config_whose_schema_this_core_cant_read_is_left_to_the_registry(client, registry):
     registry.entries.append({**GREETING, "owner": "me", "json_schema": {"type": "object", "patternProperties": {}}})
     assert client.publish(HELLO).id == "me/hello"                       # sent: the registry checks it with its core
+
+
+def test_a_withdrawn_version_leaves_the_listing(client, registry):
+    client.publish(FLOW)
+    assert client.withdraw("me/my-flow", "0.1.0") is None
+    assert registry.requests[-1]["method"] == "DELETE"
+    assert registry.requests[-1]["path"] == "/entries/me%2Fmy-flow/0.1.0"
+    assert [x["id"] for x in client.entries()] == ["ngiab-run"]
+
+
+def test_withdrawing_someone_elses_or_an_unknown_version_is_refused(client):
+    with pytest.raises(Refused, match="isn't yours") as err:
+        client.withdraw("ngiab-run", "0.1.0")
+    assert err.value.status == 403
+    with pytest.raises(Refused, match="no entry me/nope@1.0.0") as err:
+        client.withdraw("me/nope", "1.0.0")
+    assert err.value.status == 404
