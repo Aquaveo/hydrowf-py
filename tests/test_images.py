@@ -298,7 +298,7 @@ def test_tls_is_checked_against_the_name_on_the_connection_to_the_checked_addres
         raise ssl.SSLCertVerificationError("not this test's job")
 
     monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap)
-    with pytest.raises(Unavailable, match="TLS failed"):
+    with pytest.raises(Unavailable, match=r"didn.t answer \(SSLCertVerificationError\)"):
         read("registry.example.com/tools/clip:1.0")
     b.close()
     assert wrapped == [(True, "registry.example.com", True, ssl.CERT_REQUIRED)]
