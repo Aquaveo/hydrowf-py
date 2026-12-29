@@ -181,8 +181,9 @@ class _Reader:
                     parts = urlsplit(url)
                 except ValueError:          # a realm the registry named that isn't a URL
                     raise Refused(400, "the image registry sent an address that can't be used") from None
-                conn = self._connect(parts, deadline, live, fired)
+                conn = None
                 try:
+                    conn = self._connect(parts, deadline, live, fired)
                     path = parts.path + (f"?{parts.query}" if parts.query else "")
                     conn.request("GET", path or "/", headers=headers)
                     response = conn.getresponse()
@@ -209,7 +210,8 @@ class _Reader:
                 except ValueError:          # a registry's Location or token that isn't a URL or a header value
                     raise Refused(400, f"{parts.hostname} sent an address or token that can't be used") from None
                 finally:
-                    conn.close()
+                    if conn:
+                        conn.close()
                 if len(body) > MAX_BYTES:
                     raise Refused(413, f"{parts.hostname} sent more than {MAX_BYTES // 2**20} MB")
                 return response.status, {k.lower(): v for k, v in response.getheaders()}, bytes(body)
@@ -222,7 +224,7 @@ class _Reader:
 
     def _connect(self, parts, deadline: float, live: list, fired: threading.Event) -> http.client.HTTPConnection:
         """A connection to the first of the host's checked addresses that takes it (TLS checked against the
-        hostname), its socket added to `live` for the watchdog."""
+        hostname), its socket added to `live` for the watchdog. Its OSErrors (TLS, out of sockets) are _fetch's."""
         exempt = parts.netloc == self.dev_registry
         if parts.scheme != "https" and not (exempt and parts.scheme == "http"):
             raise Refused(400, f"{parts.scheme}://{parts.netloc} isn't https: refused")
@@ -237,10 +239,7 @@ class _Reader:
         addresses = list(dict.fromkeys(a[4][0] for a in found))      # the resolver's order (RFC 6724), once each
         if not exempt and not all(public(a) for a in addresses):
             raise Refused(400, f"{host} is a private or reserved address: refused")
-        try:
-            context = ssl.create_default_context(cafile=requests.certs.where()) if parts.scheme == "https" else None
-        except OSError as err:
-            raise Unavailable(f"the portal can't check TLS certificates ({type(err).__name__})") from None
+        context = ssl.create_default_context(cafile=requests.certs.where()) if parts.scheme == "https" else None
         for address in addresses:
             left = deadline - time.monotonic()
             if left <= 0:
@@ -249,26 +248,15 @@ class _Reader:
                 sock = socket.create_connection((address, port), timeout=min(CONNECT_WAIT, left))
             except OSError:
                 continue                    # this address doesn't take connections: try the next
-            try:
-                live.append(sock.dup())     # the watchdog's handle: TLS detaches `sock`, a duplicate stays usable
-            except OSError as err:
-                sock.close()
-                raise Unavailable(f"the portal can't open another connection ({type(err).__name__})") from None
+            live.append(sock.dup())         # the watchdog's handle: TLS detaches `sock`, a duplicate stays usable
             left = deadline - time.monotonic()
             if fired.is_set() or left <= 0:  # the watchdog went through `live` before this socket was in it
                 sock.close()
                 raise Unavailable(f"{host} took longer than {TIMEOUT} s to answer")
             sock.settimeout(left)
-            conn = (http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection)(
-                host, port, timeout=left)
+            conn = (http.client.HTTPSConnection if context else http.client.HTTPConnection)(host, port)
             if context:                     # the connection is to the checked address; TLS checks the hostname
-                try:
-                    sock = context.wrap_socket(sock, server_hostname=host)
-                except OSError as err:
-                    sock.close()
-                    if time.monotonic() >= deadline:
-                        raise Unavailable(f"{host} took longer than {TIMEOUT} s to answer") from None
-                    raise Unavailable(f"{host}'s TLS failed ({type(err).__name__})") from None
+                sock = context.wrap_socket(sock, server_hostname=host)
             conn.sock = sock                # http.client uses it as it is: no second lookup or connect
             return conn
         raise Unavailable(f"{host} can't be reached")
