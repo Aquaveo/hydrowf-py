@@ -8,7 +8,7 @@ requires-python = ">=3.11"
 dependencies = [
   # the models only: no argo or auth extra. A direct reference, so pip installs it from git too (core
   # isn't on PyPI); shortcut: PyPI refuses direct references, publish core there before hydrowf-py
-  "hydrowf-core @ git+https://github.com/Aquaveo/hydrowf-core@433616016e63b384b8eb5a4cd484b045e53c9f24",
+  "hydrowf-core @ git+https://github.com/Aquaveo/hydrowf-core@cd14c2047ead77b34edc2c56b5459459bcad088e",
   "requests>=2.32",
   "urllib3>=2",
 ]
