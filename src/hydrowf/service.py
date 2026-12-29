@@ -6,7 +6,8 @@ asked before every request; it raises Unauthorized itself when the login can't b
 Every failure is a ServiceError, and its class says what the caller should do:
 - Unauthorized: the user logs in again.
 - Refused: the service said no (bad input, not theirs, unknown, already exists); asking again won't change it.
-- Unavailable: the request didn't get a usable answer and changed nothing; ask again later.
+- Unavailable: the request didn't get a usable answer and changed nothing; ask again later (a 429 says why
+  when the service does: /ogc's limit on running jobs).
 - OutcomeUnknown: a POST or DELETE may or may not have done its work (started a job, published an entry,
   dismissed a job); check first.
 - ServiceError itself: an answer this client doesn't understand.
@@ -109,6 +110,9 @@ class ServiceClient:
             raise Unauthorized("your login has expired: log in again")
         if status >= 500 and method in CHANGES:
             raise OutcomeUnknown(f"{self.name} failed ({status}): it may have done it anyway; check first")
+        said = reason(response, self.name) if status == 429 else ""
+        if said and said != f"{self.name} answered {status}":
+            raise Unavailable(f"{self.name} can't take it right now: {said}")
         if status >= 500 or status in TRANSIENT:
             raise Unavailable(f"{self.name} can't answer right now ({status})")
         if status >= 400:
