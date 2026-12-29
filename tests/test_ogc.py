@@ -177,6 +177,16 @@ def test_a_draft_runs_as_an_async_job_with_its_pipeline_inputs_and_keep(client, 
     assert "keep" not in ogc.requests[-1]["body"]
 
 
+def test_a_draft_that_cant_run_is_refused_with_every_problem(client, ogc):
+    ogc.answer = (422, {"error": "the pipeline can't run",
+                        "problems": ["step run: not a registered tool", "output cng: no step to-cng"]})
+    with pytest.raises(Refused) as refused:
+        client.describe_draft(DRAFT)
+    assert refused.value.status == 422
+    assert str(refused.value).endswith("the pipeline can't run: step run: not a registered tool; "
+                                       "output cng: no step to-cng")
+
+
 def test_too_many_running_jobs_says_why(client, ogc):
     said = "you have 5 jobs running, the most at once: wait for one to finish, or dismiss one, to run another"
     ogc.answer = (429, {"code": "TooManyJobs", "description": said})
@@ -185,6 +195,9 @@ def test_too_many_running_jobs_says_why(client, ogc):
     ogc.answer = (429, "<html>slow down</html>", "text/html")             # nothing to say: the status
     with pytest.raises(Unavailable, match=r"can't answer right now \(429\)"):
         client.execute("ngiab-rerun", {"cng": CNG})
+    ogc.answer = (503, {"description": "the registry can't be read right now"})   # only a 429 says why
+    with pytest.raises(Unavailable, match=r"can't answer right now \(503\)"):
+        client.jobs()
 
 
 def test_a_kept_output_is_published_as_the_user(client, ogc):

@@ -28,7 +28,8 @@ class OgcClient(ServiceClient):
 
     def describe_draft(self, pipeline: dict) -> dict:
         """The process description of a pipeline never published (a draft: hydrowf-core's pipeline, as JSON), as
-        the user could run it: its inputs. Refused (422) with the problems when it can't run."""
+        the user could run it: its inputs. Refused (422) with the problems when it can't run. Changes nothing:
+        an OutcomeUnknown (a 5xx, as for any POST) is safe to ask again."""
         return self._dict("POST", "/drafts", json={"pipeline": pipeline})
 
     def execute_draft(self, pipeline: dict, inputs: dict, keep: Sequence[str] = ()) -> dict:
