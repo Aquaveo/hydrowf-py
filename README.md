@@ -94,6 +94,11 @@ with OgcRunner.from_instance(site, DeviceLogin(site.issuer, site.client_id)) as 
   carries on. A job cancelled meanwhile raises `Refused` (404).
 - `status`, `steps`, `results` read the job; `cancel` stops it **and deletes it, outputs included**.
 - `hydrowf.runner.Runner` is the protocol: code written against it doesn't care which runner it gets.
+- A pipeline you haven't published runs as a draft: `ogc.describe_draft(pipeline)` gives its inputs, and
+  `ogc.execute_draft(pipeline, inputs, keep=[...])` starts it (`pipeline` is the pipeline's JSON, as you
+  would publish it). Its kept outputs publish once a pipeline that runs the same thing is published:
+  `ogc.publish_output(job, step, output, {..., "pipeline": {"id": ..., "version": ...}})`.
+- `/ogc` runs at most 5 of your jobs at once (its `running_jobs`): one more is `Unavailable`, saying so.
 
 ## Your data
 

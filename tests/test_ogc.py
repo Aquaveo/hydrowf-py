@@ -64,7 +64,9 @@ class FakeOgc:
         if parts == ["jobs"]:
             return 200, {"jobs": [{"jobID": job_id, "status": status} for job_id, status in self.jobs.items()],
                          "links": []}
-        if parts == ["processes", "ngiab-rerun", "execution"] and method == "POST":
+        if parts == ["drafts"] and method == "POST":
+            return 200, {"id": f"{body['pipeline']['id'].replace('/', ':', 1)}@draft", "inputs": {"cng": {}}}
+        if parts in (["processes", "ngiab-rerun", "execution"], ["drafts", "execution"]) and method == "POST":
             job_id = f"job-{len(self.requests)}"
             self.jobs[job_id] = "accepted"
             return 201, {"jobID": job_id, "type": "process", "status": "accepted"}
@@ -152,6 +154,50 @@ def test_execute_starts_an_async_job_with_the_inputs(client, ogc):
 def test_execute_keeps_the_outputs_asked_for_and_sends_no_keep_otherwise(client, ogc):
     client.execute("ngiab-rerun", {"cng": CNG}, ["to-cng/cng"])
     assert ogc.requests[-1]["body"] == {"inputs": {"cng": CNG}, "keep": ["to-cng/cng"]}
+
+
+DRAFT = {"kind": "pipeline", "id": "alice/my-flow", "version": "0.0.1", "steps": []}
+
+
+def test_a_draft_is_described_by_sending_its_pipeline(client, ogc):
+    described = client.describe_draft(DRAFT)
+    request = ogc.requests[-1]
+    assert described["id"] == "alice:my-flow@draft" and list(described["inputs"]) == ["cng"]
+    assert request["method"] == "POST" and request["path"].startswith("/ogc/drafts?")
+    assert request["body"] == {"pipeline": DRAFT}
+
+
+def test_a_draft_runs_as_an_async_job_with_its_pipeline_inputs_and_keep(client, ogc):
+    status_info = client.execute_draft(DRAFT, {"cng": CNG}, ["to-cng/cng"])
+    request = ogc.requests[-1]
+    assert status_info["status"] == "accepted" and status_info["jobID"] in ogc.jobs
+    assert request["path"].startswith("/ogc/drafts/execution?") and request["headers"]["Prefer"] == "respond-async"
+    assert request["body"] == {"pipeline": DRAFT, "inputs": {"cng": CNG}, "keep": ["to-cng/cng"]}
+    client.execute_draft(DRAFT, {"cng": CNG})
+    assert "keep" not in ogc.requests[-1]["body"]
+
+
+def test_a_draft_that_cant_run_is_refused_with_every_problem(client, ogc):
+    ogc.answer = (422, {"error": "the pipeline can't run",
+                        "problems": ["step run: not a registered tool", "output cng: no step to-cng"]})
+    with pytest.raises(Refused) as refused:
+        client.describe_draft(DRAFT)
+    assert refused.value.status == 422
+    assert str(refused.value).endswith("the pipeline can't run: step run: not a registered tool; "
+                                       "output cng: no step to-cng")
+
+
+def test_too_many_running_jobs_says_why(client, ogc):
+    said = "you have 5 jobs running, the most at once: wait for one to finish, or dismiss one, to run another"
+    ogc.answer = (429, {"code": "TooManyJobs", "description": said})
+    with pytest.raises(Unavailable, match="wait for one to finish"):
+        client.execute_draft(DRAFT, {"cng": CNG})
+    ogc.answer = (429, "<html>slow down</html>", "text/html")             # nothing to say: the status
+    with pytest.raises(Unavailable, match=r"can't answer right now \(429\)"):
+        client.execute("ngiab-rerun", {"cng": CNG})
+    ogc.answer = (503, {"description": "the registry can't be read right now"})   # only a 429 says why
+    with pytest.raises(Unavailable, match=r"can't answer right now \(503\)"):
+        client.jobs()
 
 
 def test_a_kept_output_is_published_as_the_user(client, ogc):

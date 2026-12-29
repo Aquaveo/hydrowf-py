@@ -6,7 +6,8 @@ asked before every request; it raises Unauthorized itself when the login can't b
 Every failure is a ServiceError, and its class says what the caller should do:
 - Unauthorized: the user logs in again.
 - Refused: the service said no (bad input, not theirs, unknown, already exists); asking again won't change it.
-- Unavailable: the request didn't get a usable answer and changed nothing; ask again later.
+- Unavailable: the request didn't get a usable answer and changed nothing; ask again later (a 429 says why
+  when the service does: /ogc's limit on running jobs).
 - OutcomeUnknown: a POST or DELETE may or may not have done its work (started a job, published an entry,
   dismissed a job); check first.
 - ServiceError itself: an answer this client doesn't understand.
@@ -109,6 +110,9 @@ class ServiceClient:
             raise Unauthorized("your login has expired: log in again")
         if status >= 500 and method in CHANGES:
             raise OutcomeUnknown(f"{self.name} failed ({status}): it may have done it anyway; check first")
+        said = reason(response, self.name, default="") if status == 429 else ""
+        if said:
+            raise Unavailable(f"{self.name} can't take it right now: {said}")
         if status >= 500 or status in TRANSIENT:
             raise Unavailable(f"{self.name} can't answer right now ({status})")
         if status >= 400:
@@ -182,16 +186,22 @@ def part(value: str) -> str:
     return quote(value, safe="@")
 
 
-def reason(response: requests.Response, name: str) -> str:
-    """The reason in an error body: pygeoapi's {"description"}, hydrowf-ogc's {"error"}, or FastAPI's
-    {"detail"} (a text, or a list of {"loc", "msg"} problems, as the registry sends an entry's)."""
+def reason(response: requests.Response, name: str, default: str | None = None) -> str:
+    """The reason in an error body: pygeoapi's {"description"}, hydrowf-ogc's {"error"} (and its "problems",
+    a list of texts: a draft that can't run), or FastAPI's {"detail"} (a text, or a list of {"loc", "msg"}
+    problems, as the registry sends an entry's). Without one, `default` ("<name> answered <status>")."""
+    fallback = f"{name} answered {response.status_code}" if default is None else default
     try:
         body = response.json()
         if isinstance(body, dict) and isinstance(body.get("detail"), list):
-            return "; ".join(problem_text(p) for p in body["detail"]) or f"{name} answered {response.status_code}"
-        return str(body.get("description") or body.get("detail") or body["error"])
+            return "; ".join(problem_text(p) for p in body["detail"]) or fallback
+        said = str(body.get("description") or body.get("detail") or body["error"])
+        problems = body.get("problems")
+        if isinstance(problems, list) and problems:
+            said += ": " + "; ".join(str(p) for p in problems)
+        return said
     except (ValueError, KeyError, TypeError, AttributeError):
-        return f"{name} answered {response.status_code}"
+        return fallback
 
 
 def problem_text(problem) -> str:

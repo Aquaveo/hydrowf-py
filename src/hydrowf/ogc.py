@@ -26,15 +26,31 @@ class OgcClient(ServiceClient):
         return self._dict("POST", f"/processes/{part(process_id)}/execution", json=body,
                           headers={"Prefer": "respond-async"})
 
+    def describe_draft(self, pipeline: dict) -> dict:
+        """The process description of a pipeline never published (a draft: hydrowf-core's pipeline, as JSON), as
+        the user could run it: its inputs. Refused (422) with the problems when it can't run. Changes nothing:
+        an OutcomeUnknown (a 5xx, as for any POST) is safe to ask again."""
+        return self._dict("POST", "/drafts", json={"pipeline": pipeline})
+
+    def execute_draft(self, pipeline: dict, inputs: dict, keep: Sequence[str] = ()) -> dict:
+        """Start a job running a draft (asynchronously), as execute does: /ogc's statusInfo. Its job id reads back
+        like any other; its pipeline is the one it ran, never one published under the same id. Its outputs are
+        published through a published pipeline that runs what it ran (publish_output). OutcomeUnknown if it may
+        have started anyway."""
+        body = {"pipeline": pipeline, "inputs": inputs, **({"keep": list(keep)} if keep else {})}
+        return self._dict("POST", "/drafts/execution", json=body, headers={"Prefer": "respond-async"})
+
     def publish_output(self, job_id: str, step: str, output: str, entry: dict) -> dict:
-        """Publish a kept output of the user's job as a data source of theirs: the registry's stored entry.
-        OutcomeUnknown if it may have been published anyway."""
+        """Publish a kept output of the user's job as a data source of theirs: the registry's stored entry. A
+        draft's job adds `pipeline`: {id, version}, a published pipeline that runs what it ran (Refused 409
+        without one). OutcomeUnknown if it may have been published anyway."""
         return self._dict("POST", f"/jobs/{part(job_id)}/outputs/{part(step)}/{part(output)}/publish", json=entry)
 
     def save_output_as_config(self, job_id: str, step: str, output: str, config: dict) -> dict:
         """Save a small file output of the user's job as a config of theirs: the registry's stored entry. `config`
         names it and its schema: {id, version, title, schema: "<id>@<version>", description?, visibility?}; the
-        value is the file's, checked against the schema. OutcomeUnknown if it may have been saved anyway."""
+        value is the file's, checked against the schema; a draft's job adds `pipeline`, as publish_output.
+        OutcomeUnknown if it may have been saved anyway."""
         return self._dict("POST", f"/jobs/{part(job_id)}/outputs/{part(step)}/{part(output)}/config", json=config)
 
     def delete_output(self, job_id: str, step: str, output: str) -> dict:
