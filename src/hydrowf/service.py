@@ -27,7 +27,7 @@ from urllib.parse import quote
 import requests
 from urllib3.exceptions import MaxRetryError, NewConnectionError, SSLError as TLSError
 
-CHANGES = ("POST", "DELETE")                  # requests that may have done their work when the answer is lost
+CHANGES = ("POST", "DELETE", "PATCH")         # requests that may have done their work when the answer is lost
 
 TRANSIENT = (408, 429)                       # request timeout, too many requests: nothing was done
 

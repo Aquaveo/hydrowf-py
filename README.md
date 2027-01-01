@@ -146,6 +146,7 @@ with RegistryClient(site.registry_url, login) as registry:
     stored = registry.publish(Pipeline.model_validate(body))   # or a dict: checked the same way first
     pipeline = registry.get("me/my-flow", "0.1.0")             # a hydrowf-core model
     raw = registry.entry("me/my-flow", "0.1.0")                # the body as stored
+    versions = registry.edit("me/my-flow", {"title": "Greet"}, {"title": raw["title"]})   # every version's
 ```
 
 - `publish` checks the entry against hydrowf-core's models before sending it. A typo raises pydantic's
@@ -158,6 +159,9 @@ with RegistryClient(site.registry_url, login) as registry:
 - Published versions are kept forever: tools, datatypes and pipelines can't be deleted, because runs and
   other pipelines name them. Publish a new version instead. A data source is withdrawn with
   `ogc.delete_data(...)` (see above), which deletes its bytes too.
+- Labels are the exception: `edit` changes the title, description or tags of every version you see, in
+  place, since nothing a run reads changes. The second argument is what you last read; `Refused` (409)
+  means someone changed them since.
 
 ## Develop
 

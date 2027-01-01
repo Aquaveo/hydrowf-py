@@ -6,7 +6,8 @@ that's someone else's.
 Entries are hydrowf-core's models (Tool, DataType, DataSource, ConfigSchema, Config, Pipeline): publish() checks
 one before sending it (a config against its schema too), get() returns one. The registry keeps every published
 version: none is deleted, since runs and pipelines name them. withdraw() takes one of the user's versions out of
-listings and new references, its body kept; a data source is withdrawn with OgcClient.delete_data, its bytes too."""
+listings and new references, its body kept; a data source is withdrawn with OgcClient.delete_data, its bytes too.
+A version is immutable except its labels (title, description, tags): edit() changes them on every version."""
 from __future__ import annotations
 
 from hydrowf_core.models.entries import Config, ConfigSchema, Entry, config_problems
@@ -42,6 +43,15 @@ class RegistryClient(ServiceClient):
         runs and pipelines that name it. Refused 403 for someone else's, 404 for one the registry doesn't know. A
         withdrawn version is never published again under the same number."""
         self._request("DELETE", f"/entries/{part(entry_id)}/{part(version)}")
+
+    def edit(self, entry_id: str, set: dict, was: dict) -> list[dict]:
+        """Change an entry's labels in place: `set` holds any of title, description and tags, `was` the same keys
+        as the user last read them. Every version of it they see and nobody withdrew carries them afterwards;
+        the answer is those versions, as stored. Nothing a run reads changes, so no new version is needed.
+        Refused 409 when someone changed them since (read them again), 403 for someone else's namespace or a
+        tool without tool-authors, 404 for an entry they can't see, 422 with the problems for labels core
+        refuses. OutcomeUnknown when the answer was lost: read the entry before trying again."""
+        return self._list("PATCH", f"/entries/{part(entry_id)}", json={"set": set, "was": was})
 
     def publish(self, entry: Entry | dict) -> Entry:
         """Publish one entry version as the user: the entry as stored (its owner is the user). A dict is

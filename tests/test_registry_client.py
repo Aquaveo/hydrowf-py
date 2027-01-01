@@ -52,6 +52,15 @@ class FakeRegistry:
                 return 403, {"detail": f"{parts[1]} isn't yours"}
             self.entries.remove(found[0])
             return 204, "", "application/json"
+        if parts[0] == "entries" and len(parts) == 2 and method == "PATCH":     # labels, on every version
+            found = [x for x in self.entries if x["id"] == parts[1]]
+            if not found:
+                return 404, {"detail": f"no entry {parts[1]}"}
+            if any(found[-1].get(key) != value for key, value in body["was"].items()):
+                return 409, {"detail": f"{parts[1]}'s labels changed since you read them; read them again"}
+            for entry in found:
+                entry.update(body["set"])
+            return 200, found
         if parts[0] == "entries" and len(parts) == 3:
             found = [x for x in self.entries if (x["id"], x["version"]) == (parts[1], parts[2])]
             return (200, found[0]) if found else (404, {"detail": f"no entry {parts[1]}@{parts[2]}"})
@@ -222,6 +231,30 @@ def test_a_withdrawn_version_leaves_the_listing(client, registry):
     assert registry.requests[-1]["method"] == "DELETE"
     assert registry.requests[-1]["path"] == "/entries/me%2Fmy-flow/0.1.0"
     assert [x["id"] for x in client.entries()] == ["ngiab-run"]
+
+
+def test_an_edit_sends_the_labels_and_what_was_read_and_returns_every_version(client, registry):
+    client.publish(FLOW)
+    client.publish({**FLOW, "version": "0.2.0"})
+    versions = client.edit("me/my-flow", {"title": "Greet"}, {"title": "Greet, then shout"})
+    assert [(x["version"], x["title"]) for x in versions] == [("0.1.0", "Greet"), ("0.2.0", "Greet")]
+    sent = registry.requests[-1]
+    assert (sent["method"], sent["path"]) == ("PATCH", "/entries/me%2Fmy-flow")
+    assert sent["body"] == {"set": {"title": "Greet"}, "was": {"title": "Greet, then shout"}}
+
+
+def test_an_edit_after_someone_elses_is_refused_with_409(client):
+    client.publish(FLOW)
+    client.edit("me/my-flow", {"title": "Greet"}, {"title": "Greet, then shout"})
+    with pytest.raises(Refused, match="read them again") as err:
+        client.edit("me/my-flow", {"title": "Shout"}, {"title": "Greet, then shout"})
+    assert err.value.status == 409
+
+
+def test_an_edit_whose_answer_is_lost_has_an_unknown_outcome(client, registry):
+    registry.answer = (500, {"detail": "Internal Server Error"})
+    with pytest.raises(OutcomeUnknown):
+        client.edit("me/my-flow", {"title": "Greet"}, {"title": "Greet, then shout"})
 
 
 def test_withdrawing_someone_elses_or_an_unknown_version_is_refused(client):
